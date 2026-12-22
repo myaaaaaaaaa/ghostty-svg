@@ -1,0 +1,93 @@
+package main
+
+import (
+	"bytes"
+	"encoding/xml"
+	"strings"
+	"testing"
+
+	vtwasm "github.com/myaaaaaaaaa/ghostty-svg/vt-wasm"
+)
+
+func TestRunProducesValidSVG(t *testing.T) {
+	input := "Hello! <&>\r\n\x1b[1;3;4;38;2;100;200;255;48;5;235mBold\x1b[0m\r\n╭─╮ ╔═╗ █▄▀\r\n🚀 a\u0301"
+	var out, errBuf bytes.Buffer
+	if err := run([]string{"-size", "20x4", "-cell", "10x20", "-font-family", "monospace", "-font-size", "16"}, strings.NewReader(input), &out, &errBuf); err != nil {
+		t.Fatalf("run failed: %v (stderr: %s)", err, errBuf.String())
+	}
+	if errBuf.Len() != 0 {
+		t.Fatalf("unexpected stderr: %s", errBuf.String())
+	}
+
+	svg := out.String()
+	// Ensure output parses as well-formed XML.
+	var doc struct{}
+	if err := xml.Unmarshal([]byte(svg), &doc); err != nil {
+		t.Fatalf("invalid SVG XML: %v\n%s", err, svg)
+	}
+
+	for _, want := range []string{
+		`width="200" height="80" viewBox="0 0 200 80"`,
+		`<g shape-rendering="crispEdges">`,
+		`font-family="monospace" font-size="16" text-anchor="middle"`,
+		`&lt;`, `&amp;`, `&gt;`,
+		`font-weight="bold"`,
+		`font-style="italic"`,
+		`fill="#64c8ff"`,
+		`fill="#262626"`,
+		`🚀`,
+		"a\u0301",
+	} {
+		if !strings.Contains(svg, want) {
+			t.Errorf("SVG missing expected fragment %q", want)
+		}
+	}
+}
+
+func TestBlockAndBoxCoverage(t *testing.T) {
+	// Every codepoint in U+2580..U+259F should emit a vector element.
+	for cp := rune(0x2580); cp <= 0x259f; cp++ {
+		el, ok := renderBlockElement(cp, 10, 20, 10, 20, "#ffffff", "")
+		if !ok || el == "" {
+			t.Errorf("block element U+%04X not handled", cp)
+		}
+	}
+	// Every codepoint in U+2500..U+257F should emit at least one vector element.
+	for cp := rune(0x2500); cp <= 0x257f; cp++ {
+		els, ok := renderBoxDrawing(cp, 10, 20, 10, 20, "#ffffff", "")
+		if !ok || len(els) == 0 {
+			t.Errorf("box drawing U+%04X not handled", cp)
+		}
+	}
+}
+
+func TestCellBoundariesAreIntegers(t *testing.T) {
+	cells := map[vtwasm.Coord]vtwasm.Cell{
+		{X: 0, Y: 0}: {String: "A", FgRGB: 0xffffff, BgRGB: 0x112233},
+		{X: 1, Y: 0}: {String: "B", FgRGB: 0xffffff, BgRGB: 0x112233},
+		{X: 2, Y: 0}: {String: "█", FgRGB: 0x00ff00, BgRGB: 0x000000},
+		{X: 3, Y: 0}: {String: "C", FgRGB: 0xffffff, BgRGB: 0x000000},
+	}
+	svg := buildSVG(cells, svgConfig{cols: 4, rows: 1, cellW: 9, cellH: 17, fontFamily: "monospace", fontSize: 13})
+	for _, want := range []string{
+		`width="36" height="17" viewBox="0 0 36 17"`,
+		`<rect x="0" y="0" width="18" height="17" fill="#112233"/>`,
+		`<rect x="18" y="0" width="9" height="17" fill="#00ff00"/>`,
+	} {
+		if !strings.Contains(svg, want) {
+			t.Errorf("expected integer cell boundary rect %q in:\n%s", want, svg)
+		}
+	}
+}
+
+func TestDimsValidation(t *testing.T) {
+	var d dims
+	if err := d.Set("80x24"); err != nil || d.w != 80 || d.h != 24 {
+		t.Fatalf("unexpected result for 80x24: %v, %+v", err, d)
+	}
+	for _, bad := range []string{"", "80", "0x24", "80x-1", "axb"} {
+		if err := d.Set(bad); err == nil {
+			t.Errorf("expected error for invalid dims %q", bad)
+		}
+	}
+}

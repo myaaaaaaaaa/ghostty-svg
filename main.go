@@ -1,46 +1,104 @@
+// Command ghostty-svg reads VT escape sequences from stdin and writes an SVG
+// screenshot to stdout using libghostty-vt compiled to pure Go via wasm2go.
 package main
 
 import (
+	"flag"
 	"fmt"
+	"io"
+	"math"
+	"os"
+	"strconv"
 	"strings"
 
 	vtwasm "github.com/myaaaaaaaaa/ghostty-svg/vt-wasm"
 )
 
-const (
-	styleBold   = 1 << 0
-	styleItalic = 1 << 1
-)
+type dims struct{ w, h int }
+
+func (d *dims) String() string {
+	return fmt.Sprintf("%dx%d", d.w, d.h)
+}
+
+func (d *dims) Set(raw string) error {
+	wStr, hStr, ok := strings.Cut(strings.ToLower(raw), "x")
+	if !ok {
+		return fmt.Errorf("expected WxH (e.g. 80x24)")
+	}
+	w, err := strconv.Atoi(wStr)
+	if err != nil || w < 1 {
+		return fmt.Errorf("width must be an integer >= 1")
+	}
+	h, err := strconv.Atoi(hStr)
+	if err != nil || h < 1 {
+		return fmt.Errorf("height must be an integer >= 1")
+	}
+	d.w, d.h = w, h
+	return nil
+}
 
 func main() {
-	const cols, rows = 10, 4
-	e := vtwasm.XenvStruct{
-		Input: "Hello!\r\nHello WasmWorld\r\n\x1b[1;3;38;2;100;200;255;48;5;235mBoldItal",
+	if err := run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("ghostty-svg", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	size := dims{w: 80, h: 24}
+	cell := dims{w: 10, h: 20}
+	var (
+		fontFamily string
+		fontSize   float64
+	)
+
+	fs.Var(&size, "size", "Terminal dimensions in cells (WxH)")
+	fs.Var(&cell, "cell", "Cell dimensions in pixels (WxH)")
+	fs.StringVar(&fontFamily, "font-family", "monospace", "SVG font-family")
+	fs.Float64Var(&fontSize, "font-size", 16, "SVG font-size in pixels")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: ghostty-svg [options] < input.vt > output.svg")
+		fmt.Fprintln(stderr, "")
+		fmt.Fprintln(stderr, "Render terminal VT escape sequences from stdin to an SVG on stdout.")
+		fmt.Fprintln(stderr, "")
+		fmt.Fprintln(stderr, "Options:")
+		fs.PrintDefaults()
 	}
 
-	m := vtwasm.New(&e)
-	m.Xrun(cols, rows)
-
-	for y := range rows {
-		var line strings.Builder
-		for x := range cols {
-			c := e.Cells[vtwasm.Coord{X: x, Y: y}]
-			if c.String == "" {
-				line.WriteByte('.')
-			} else {
-				line.WriteString(c.String)
-			}
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return nil
 		}
-		first := e.Cells[vtwasm.Coord{X: 0, Y: y}]
-		fmt.Printf(
-			"Row %d: %s (wrap=%t, bold=%t, italic=%t, fg=#%06x, bg=#%06x)\n",
-			y,
-			line.String(),
-			first.Wrap,
-			first.Flags&styleBold != 0,
-			first.Flags&styleItalic != 0,
-			first.FgRGB,
-			first.BgRGB,
-		)
+		return err
 	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument: %s", fs.Arg(0))
+	}
+	if math.IsNaN(fontSize) || math.IsInf(fontSize, 0) || fontSize <= 0 {
+		return fmt.Errorf("invalid -font-size %v: must be > 0", fontSize)
+	}
+
+	input, err := io.ReadAll(stdin)
+	if err != nil {
+		return fmt.Errorf("read stdin: %w", err)
+	}
+
+	e := vtwasm.XenvStruct{Input: string(input)}
+	m := vtwasm.New(&e)
+	m.Xrun(int32(size.w), int32(size.h))
+
+	cfg := svgConfig{
+		cols:       size.w,
+		rows:       size.h,
+		cellW:      cell.w,
+		cellH:      cell.h,
+		fontFamily: fontFamily,
+		fontSize:   fontSize,
+	}
+
+	_, err = io.WriteString(stdout, buildSVG(e.Cells, cfg))
+	return err
 }
