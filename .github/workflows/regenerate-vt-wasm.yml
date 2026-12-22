@@ -1,0 +1,45 @@
+name: Regenerate vt-wasm
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  regenerate:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: DeterminateSystems/determinate-nix-action@v3
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build ghostty-vt-slim.wasm
+        run: nix run ./vt-wasm-src -- ./vt-wasm-src/ghostty-vt-slim.wasm
+
+      - name: Regenerate Go bindings
+        run: |
+          rm -f vt-wasm/*.gen.*
+          go generate -x ./vt-wasm
+
+      - name: Run tests
+        run: go test -v ./...
+
+      - name: Commit and push generated files
+        run: |
+          git add -A -- 'vt-wasm/*.gen.*'
+          if git diff --cached --quiet; then
+            echo "::error::No changes in generated files; aborting."
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Regenerate vt-wasm bindings"
+          git push
