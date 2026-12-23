@@ -8,7 +8,6 @@ When modifying `vt-wasm-src/` (e.g., `main.c` or `flake.nix`), rebuild the Wasm 
    ```sh
    nix run ./vt-wasm-src -- ./vt-wasm-src/ghostty-vt-slim.wasm
    ```
-   *(In this environment, run the command inside the `nix-local` Docker container with the persistent `nix-store` and `nix-cache` volumes mounted.)*
 
 2. Regenerate `vt-wasm/*.gen.*` via `go generate` (runs `go tool wasm2go`):
    ```sh
@@ -25,4 +24,4 @@ When modifying `vt-wasm-src/` (e.g., `main.c` or `flake.nix`), rebuild the Wasm 
 
 Do **not** commit `vt-wasm-src/ghostty-vt-slim.wasm` or `vt-wasm/*.gen.*` manually. Instead, commit only your source changes and remind the user to run the **Regenerate vt-wasm** GitHub Actions workflow (`.github/workflows/regenerate-vt-wasm.yml`).
 
-If a change alters the Wasm ABI, `main` will be briefly broken until the user clicks the workflow button. This is intentional and considered the simplest way to synchronize generated bindings.
+If a change alters the Wasm ABI, `main` will be briefly broken until the user clicks the workflow button. This is intentional and considered the least terrible way to synchronize generated bindings.
