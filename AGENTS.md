@@ -20,19 +20,17 @@ When modifying `vt-wasm-src/` (e.g., `main.c` or `flake.nix`), rebuild the Wasm 
    go test ./...
    ```
 
-## Do not commit generated files
-
-Do **not** commit `vt-wasm-src/ghostty-vt-slim.wasm` or `vt-wasm/*.gen.*` manually. Instead, commit only your source changes and remind the user to run the **Regenerate vt-wasm** GitHub Actions workflow (`.github/workflows/regenerate-vt-wasm.yml`).
+Do **not** commit these generated files (`vt-wasm-src/ghostty-vt-slim.wasm` or `vt-wasm/*.gen.*`) manually. Instead, commit only your source changes and remind the user to run the **Regenerate vt-wasm** GitHub Actions workflow (`.github/workflows/regenerate-vt-wasm.yml`).
 
 If a change alters the Wasm ABI, `main` will be briefly broken until the user clicks the workflow button. This is intentional and considered the least terrible way to synchronize generated bindings.
 
 ## SVG rendering: use fills, not strokes
 
-Use filled shapes (`<rect>`, closed `<path>` contours) instead of SVG strokes (`stroke`, `stroke-width`, etc.) when rendering glyphs, box drawing, and decorations. Even when stroke and fill coordinates line up mathematically, vector engines rasterize them with slight offsets that cause 1-pixel misalignments, especially at lower resolutions.
+Use filled shapes (`<rect>`, closed `<path>` contours) instead of SVG strokes (`stroke`, `stroke-width`, etc.) when rendering glyphs, box drawing, and decorations. Even if stroke and fill coordinates line up mathematically, vector engines can rasterize them with slight offsets that cause 1-pixel misalignments, which are especially noticeable at lower resolutions.
 
-## Comparing against past versions (golden files)
+## Comparing against golden files (past versions)
 
-For refactors that should not change SVG output, compare the current working tree against a pushed tag (e.g., `@v0.0.1` or `@latest`) using `go run` with the full module path (Go rejects relative paths like `.@latest`):
+After making and testing your changes, always compare the current working tree against a pushed tag (e.g., `@v0.0.1` or `@latest`), using `go run` with the full module path (Go rejects relative paths like `.@latest`). This helps catch unintentional changes in behavior when refactoring, and also makes it easier to audit intentional changes.
 
 ```sh
 # Compare checksums (stderr messages from `go run` do not affect the piped SVG)
@@ -46,11 +44,3 @@ diff -u \
 ```
 
 Keep the sample generator local (`./samples/...`) on both sides so samples don't need to stay in sync across versions and new samples can be run through older renderers. To compare across multiple samples, repeat with `./samples/halfblock-art.go` (and flags like `-opt` or alternate `-cell` sizes).
-
-For unpushed local tags, offline checks, or arbitrary commits, use a temporary worktree instead:
-
-```sh
-git worktree add --detach /tmp/ghostty-svg-ref <tag-or-commit>
-go run ./samples/tui.go | go run -C /tmp/ghostty-svg-ref . | sha256sum
-git worktree remove /tmp/ghostty-svg-ref
-```
