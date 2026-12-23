@@ -1,4 +1,6 @@
-// Command sample-halfblock-art emits an 80x24 truecolor VT sunset mountain
+//go:build ignore
+
+// halfblock-art.go emits an 80x24 truecolor VT sunset mountain
 // lake scene using upper half blocks (U+2580), encoding an 80x48 pixel image
 // with a distinct background color per cell to stress-test SVG backgrounds.
 package main

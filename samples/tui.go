@@ -1,4 +1,6 @@
-// Command sample-tui emits an 80x24 VT escape-sequence dashboard TUI to stdout.
+//go:build ignore
+
+// tui.go emits an 80x24 VT escape-sequence dashboard TUI to stdout.
 package main
 
 import (
