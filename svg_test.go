@@ -2,7 +2,10 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/xml"
+	"image/color"
+	"image/png"
 	"strings"
 	"testing"
 
@@ -76,6 +79,75 @@ func TestCellBoundariesAreIntegers(t *testing.T) {
 	} {
 		if !strings.Contains(svg, want) {
 			t.Errorf("expected integer cell boundary rect %q in:\n%s", want, svg)
+		}
+	}
+}
+
+func TestOptInlinePNGBackground(t *testing.T) {
+	cells := map[vtwasm.Coord]vtwasm.Cell{
+		{X: 0, Y: 0}: {String: "A", FgRGB: 0xaa0000, BgRGB: 0x112233},
+		{X: 1, Y: 0}: {String: "B", FgRGB: 0x445566, BgRGB: 0x000000, Flags: flagInverse},
+		{X: 0, Y: 1}: {String: " ", FgRGB: 0xffffff, BgRGB: 0x778899},
+		// (1,1) intentionally omitted: should fall back to most frequent bg.
+	}
+	svg := buildSVG(cells, svgConfig{cols: 2, rows: 2, cellW: 10, cellH: 20, fontFamily: "monospace", fontSize: 16, opt: true})
+
+	var doc struct {
+		Image struct {
+			Width          string `xml:"width,attr"`
+			Height         string `xml:"height,attr"`
+			ImageRendering string `xml:"image-rendering,attr"`
+			PreserveAspect string `xml:"preserveAspectRatio,attr"`
+			Href           string `xml:"href,attr"`
+		} `xml:"image"`
+		Groups []struct {
+			Rects []struct{} `xml:"rect"`
+		} `xml:"g"`
+	}
+	if err := xml.Unmarshal([]byte(svg), &doc); err != nil {
+		t.Fatalf("invalid SVG XML: %v\n%s", err, svg)
+	}
+	if doc.Image.Width != "20" || doc.Image.Height != "40" {
+		t.Errorf("unexpected image dimensions: %sx%s", doc.Image.Width, doc.Image.Height)
+	}
+	if doc.Image.ImageRendering != "pixelated" {
+		t.Errorf("expected image-rendering=pixelated, got %q", doc.Image.ImageRendering)
+	}
+	if doc.Image.PreserveAspect != "none" {
+		t.Errorf("expected preserveAspectRatio=none, got %q", doc.Image.PreserveAspect)
+	}
+	const prefix = "data:image/png;base64,"
+	if !strings.HasPrefix(doc.Image.Href, prefix) {
+		t.Fatalf("expected inline PNG data URI, got %q", doc.Image.Href)
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(doc.Image.Href, prefix))
+	if err != nil {
+		t.Fatalf("decode base64 PNG: %v", err)
+	}
+	img, err := png.Decode(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("decode PNG: %v", err)
+	}
+	if got := img.Bounds().Size(); got.X != 2 || got.Y != 2 {
+		t.Fatalf("expected 2x2 PNG, got %v", got)
+	}
+	// Tie-break in mostFrequentBG picks lowest RGB (0x112233).
+	wantPixels := map[[2]int]color.NRGBA{
+		{0, 0}: {0x11, 0x22, 0x33, 0xff},
+		{1, 0}: {0x44, 0x55, 0x66, 0xff}, // inverted fg->bg
+		{0, 1}: {0x77, 0x88, 0x99, 0xff},
+		{1, 1}: {0x11, 0x22, 0x33, 0xff}, // missing -> baseBG
+	}
+	for pt, want := range wantPixels {
+		got := color.NRGBAModel.Convert(img.At(pt[0], pt[1])).(color.NRGBA)
+		if got != want {
+			t.Errorf("pixel (%d,%d) = %v, want %v", pt[0], pt[1], got, want)
+		}
+	}
+	// Ensure no background <rect> elements were emitted.
+	for _, g := range doc.Groups {
+		if len(g.Rects) != 0 {
+			t.Errorf("expected zero <rect> elements when -opt is true, got %d", len(g.Rects))
 		}
 	}
 }

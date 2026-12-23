@@ -1,7 +1,12 @@
 package main
 
 import (
+	"bytes"
+	"encoding/base64"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"math"
 	"strconv"
 	"strings"
@@ -47,6 +52,7 @@ type svgConfig struct {
 	cellH      int
 	fontFamily string
 	fontSize   float64
+	opt        bool
 }
 
 var xmlEscaper = strings.NewReplacer(
@@ -182,26 +188,44 @@ func mostFrequentBG(cells map[vtwasm.Coord]vtwasm.Cell, cols, rows int) uint32 {
 	return baseBG
 }
 
-func buildSVG(cells map[vtwasm.Coord]vtwasm.Cell, cfg svgConfig) string {
-	width := cfg.cols * cfg.cellW
-	height := cfg.rows * cfg.cellH
-	ch := float64(cfg.cellH)
-	baseBG := mostFrequentBG(cells, cfg.cols, cfg.rows)
+func buildBackgroundPNG(out *strings.Builder, cells map[vtwasm.Coord]vtwasm.Cell, cfg svgConfig, width, height int, baseBG uint32) {
+	img := image.NewRGBA(image.Rect(0, 0, cfg.cols, cfg.rows))
+	for r := range cfg.rows {
+		for c := range cfg.cols {
+			bg := baseBG
+			if cell, ok := cells[vtwasm.Coord{X: c, Y: r}]; ok {
+				bg = effectiveBG(cell)
+			}
+			img.SetRGBA(c, r, color.RGBA{
+				R: uint8(bg >> 16),
+				G: uint8(bg >> 8),
+				B: uint8(bg),
+				A: 0xff,
+			})
+		}
+	}
 
+	var buf bytes.Buffer
+	enc := png.Encoder{CompressionLevel: png.BestCompression}
+	if err := enc.Encode(&buf, img); err != nil {
+		panic(fmt.Sprintf("encode background png: %v", err))
+	}
+	encoded := base64.StdEncoding.EncodeToString(buf.Bytes())
+	fmt.Fprintf(out,
+		`  <image x="0" y="0" width="%d" height="%d" preserveAspectRatio="none" image-rendering="pixelated" href="data:image/png;base64,%s"/>`+"\n",
+		width, height, encoded,
+	)
+}
+
+func buildBackgroundRects(out *strings.Builder, cells map[vtwasm.Coord]vtwasm.Cell, cfg svgConfig, width, height int, baseBG uint32) {
 	bgEls := []string{
 		fmt.Sprintf(`<rect x="0" y="0" width="%d" height="%d" fill="%s"/>`, width, height, hexColor(baseBG)),
 	}
-	var glyphEls []string
-	var decoEls []string
-	var textEls []string
-
 	for r := range cfg.rows {
 		yInt := r * cfg.cellH
-		y := float64(yInt)
-
 		// Coalesce horizontal runs of matching non-base background cells on exact integer boundaries.
 		runStart := 0
-		var runBG uint32 = baseBG
+		runBG := baseBG
 		for c := 0; c <= cfg.cols; c++ {
 			effBG := baseBG
 			if c < cfg.cols {
@@ -220,6 +244,32 @@ func buildSVG(cells map[vtwasm.Coord]vtwasm.Cell, cfg svgConfig) string {
 				runBG = effBG
 			}
 		}
+	}
+	writeGroup(out, `shape-rendering="crispEdges"`, bgEls)
+}
+
+func buildSVG(cells map[vtwasm.Coord]vtwasm.Cell, cfg svgConfig) string {
+	width := cfg.cols * cfg.cellW
+	height := cfg.rows * cfg.cellH
+	ch := float64(cfg.cellH)
+	baseBG := mostFrequentBG(cells, cfg.cols, cfg.rows)
+
+	var out strings.Builder
+	fmt.Fprintf(&out, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d">`+"\n",
+		width, height, width, height)
+
+	if cfg.opt {
+		buildBackgroundPNG(&out, cells, cfg, width, height, baseBG)
+	} else {
+		buildBackgroundRects(&out, cells, cfg, width, height, baseBG)
+	}
+
+	var glyphEls []string
+	var decoEls []string
+	var textEls []string
+
+	for r := range cfg.rows {
+		y := float64(r * cfg.cellH)
 
 		// Render block elements, box drawing, decorations, and centered text.
 		for c := range cfg.cols {
@@ -299,11 +349,6 @@ func buildSVG(cells map[vtwasm.Coord]vtwasm.Cell, cfg svgConfig) string {
 		}
 	}
 
-	var out strings.Builder
-	fmt.Fprintf(&out, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d">`+"\n",
-		width, height, width, height)
-
-	writeGroup(&out, `shape-rendering="crispEdges"`, bgEls)
 	writeGroup(&out, "", glyphEls)
 	writeGroup(&out, "", decoEls)
 	writeGroup(&out,

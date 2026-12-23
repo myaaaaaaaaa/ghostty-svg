@@ -53,12 +53,14 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	var (
 		fontFamily string
 		fontSize   float64
+		opt        bool
 	)
 
 	fs.Var(&size, "size", "Terminal dimensions in cells (WxH)")
 	fs.Var(&cell, "cell", "Cell dimensions in pixels (WxH)")
 	fs.StringVar(&fontFamily, "font-family", "monospace", "SVG font-family")
 	fs.Float64Var(&fontSize, "font-size", 16, "SVG font-size in pixels")
+	fs.BoolVar(&opt, "opt", false, "Enable SVG optimizations (inline pixelated PNG background)")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: ghostty-svg [options] < input.vt > output.svg")
 		fmt.Fprintln(stderr, "")
@@ -97,6 +99,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		cellH:      cell.h,
 		fontFamily: fontFamily,
 		fontSize:   fontSize,
+		opt:        opt,
 	}
 
 	_, err = io.WriteString(stdout, buildSVG(e.Cells, cfg))
