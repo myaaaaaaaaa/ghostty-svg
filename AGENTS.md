@@ -29,3 +29,28 @@ If a change alters the Wasm ABI, `main` will be briefly broken until the user cl
 ## SVG rendering: use fills, not strokes
 
 Use filled shapes (`<rect>`, closed `<path>` contours) instead of SVG strokes (`stroke`, `stroke-width`, etc.) when rendering glyphs, box drawing, and decorations. Even when stroke and fill coordinates line up mathematically, vector engines rasterize them with slight offsets that cause 1-pixel misalignments, especially at lower resolutions.
+
+## Comparing against past versions (golden files)
+
+For refactors that should not change SVG output, compare the current working tree against a pushed tag (e.g., `@v0.0.1` or `@latest`) using `go run` with the full module path (Go rejects relative paths like `.@latest`):
+
+```sh
+# Compare checksums (stderr messages from `go run` do not affect the piped SVG)
+go run ./samples/tui.go | go run . | sha256sum
+go run ./samples/tui.go | go run github.com/myaaaaaaaaa/ghostty-svg@v0.0.1 | sha256sum
+
+# Or inspect the exact diff directly
+diff -u \
+  <(go run ./samples/tui.go | go run .) \
+  <(go run ./samples/tui.go | go run github.com/myaaaaaaaaa/ghostty-svg@latest)
+```
+
+Keep the sample generator local (`./samples/...`) on both sides so samples don't need to stay in sync across versions and new samples can be run through older renderers. To compare across multiple samples, repeat with `./samples/halfblock-art.go` (and flags like `-opt` or alternate `-cell` sizes).
+
+For unpushed local tags, offline checks, or arbitrary commits, use a temporary worktree instead:
+
+```sh
+git worktree add --detach /tmp/ghostty-svg-ref <tag-or-commit>
+go run ./samples/tui.go | go run -C /tmp/ghostty-svg-ref . | sha256sum
+git worktree remove /tmp/ghostty-svg-ref
+```
