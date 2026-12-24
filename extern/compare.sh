@@ -55,6 +55,21 @@ for cmd in go ffmpeg ttyd; do
   fi
 done
 
+VTE_PYTHON="/usr/bin/python3"
+if [[ ! -x "$VTE_PYTHON" ]] || ! "$VTE_PYTHON" -c 'import gi; gi.require_version("Gtk", "3.0"); gi.require_version("Vte", "2.91"); from gi.repository import Gtk, Vte' >/dev/null 2>&1; then
+  echo "Error: $VTE_PYTHON with PyGObject, GTK 3, and VTE 2.91 is required (python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91)." >&2
+  exit 1
+fi
+
+VTE_CMD=("$VTE_PYTHON" "$SCRIPT_DIR/vte_shot.py")
+if [[ -z "${DISPLAY:-}" && -z "${WAYLAND_DISPLAY:-}" ]]; then
+  if ! command -v xvfb-run >/dev/null 2>&1; then
+    echo "Error: DISPLAY/WAYLAND_DISPLAY is unset and 'xvfb-run' is not installed (xvfb)." >&2
+    exit 1
+  fi
+  VTE_CMD=(xvfb-run -a "${VTE_CMD[@]}")
+fi
+
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
@@ -219,6 +234,18 @@ for sample_path in "${samples[@]}"; do
   else
     echo "    vhs-v2:             $vhs_v2_png (${raw_dim} -> ${target_w}x${target_h})"
   fi
+
+  # vte (PyGObject + GTK3)
+  vte_raw="$TMP_DIR/${sample}-vte.png"
+  vte_png="$OUT_DIR/${sample}-vte.png"
+  vte_err="$TMP_DIR/vte.err"
+  if ! "${VTE_CMD[@]}" -o "$vte_raw" <"$vt_file" 2>"$vte_err"; then
+    cat "$vte_err" >&2
+    exit 1
+  fi
+  raw_dim="$("${IM_IDENTIFY[@]}" -format '%wx%h' "$vte_raw")"
+  ensure_resolution "$vte_raw" "$vte_png" "$target_w" "$target_h"
+  echo "    vte:                $vte_png (${raw_dim} -> ${target_w}x${target_h})"
 done
 
 echo "Done. Generated PNGs in $OUT_DIR:"
