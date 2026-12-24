@@ -47,17 +47,21 @@ Keep the sample generator local (`./samples/...`) on both sides so samples don't
 
 ## Visual comparison against external tools
 
-`extern/compare.sh` renders all `samples/*.go` through `ghostty-svg` (local and `@latest`, converted to PNG via headless Chrome), Charmbracelet VHS (`v0.12.1` and `v2.0.1`), and VTE (`extern/vte_shot.py` via PyGObject/GTK3), resizing outputs with ImageMagick to match `ghostty-svg`'s resolution.
+`extern/compare.sh` renders all `samples/*.go` through various terminal screenshot tools, resizing outputs with ImageMagick to match `ghostty-svg`'s resolution:
+
+- `ghostty-svg` (local and `@latest`, converted to PNG via headless Chrome)
+- Charmbracelet VHS (`v0.12.1` and `v2.0.1`)
+- VTE (`extern/vte_shot.py` via PyGObject/GTK3)
 
 Because this is heavyweight (it downloads/builds VHS v0 and v2, launches headless Chrome, and requires extra system packages), **only run it upon user request**. If visual comparison seems appropriate, recommend running it to the user.
 
-Install dependencies (Ubuntu/Debian) and ensure Chrome/Chromium is available (or set `CHROME_EXECUTABLE`):
+Before running `extern/compare.sh`, install its dependencies (Ubuntu/Debian) and ensure Chrome/Chromium is available (or set `CHROME_EXECUTABLE`):
 
 ```sh
 sudo apt-get update && sudo apt-get install -y imagemagick ffmpeg ttyd python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91 xvfb
 ```
 
-Run it with an output directory:
+`extern/compare.sh` accepts a single argument: the output directory.
 
 ```sh
 bash extern/compare.sh ~/compare
