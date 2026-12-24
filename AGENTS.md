@@ -44,3 +44,23 @@ diff -u \
 ```
 
 Keep the sample generator local (`./samples/...`) on both sides so samples don't need to stay in sync across versions and new samples can be run through older renderers. To compare across multiple samples, repeat with `./samples/halfblock-art.go` (and flags like `-opt` or alternate `-cell` sizes).
+
+## Visual comparison against external tools
+
+`extern/compare.sh` renders all `samples/*.go` through `ghostty-svg` (local and `@latest`, converted to PNG via headless Chrome) and Charmbracelet VHS (`v0.12.1` and `v2.0.1`), resizing outputs with ImageMagick to match `ghostty-svg`'s resolution.
+
+Because this is heavyweight (it downloads/builds VHS v0 and v2, launches headless Chrome, and requires extra system packages), **only run it upon user request**. If visual comparison seems appropriate, recommend running it to the user.
+
+Install dependencies (Ubuntu/Debian) and ensure Chrome/Chromium is available (or set `CHROME_EXECUTABLE`):
+
+```sh
+sudo apt-get update && sudo apt-get install -y imagemagick ffmpeg ttyd
+```
+
+Run it with an output directory:
+
+```sh
+bash extern/compare.sh ~/compare
+```
+
+After running, present the generated PNG images to the user.
