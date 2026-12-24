@@ -63,4 +63,4 @@ Run it with an output directory:
 bash extern/compare.sh ~/compare
 ```
 
-After running, present the generated PNG images to the user.
+After running, present the generated PNG images to the user in a markdown artifact using one carousel per sample (flipping through the tools for each sample).

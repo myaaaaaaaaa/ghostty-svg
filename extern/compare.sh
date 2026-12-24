@@ -93,20 +93,26 @@ svg_dims() {
   printf '%s %s\n' "$w" "$h"
 }
 
-# Resize a PNG to exact target dimensions using ImageMagick when it doesn't already match.
+# Resize a PNG to exact target dimensions using ImageMagick, optionally cropping first.
 ensure_resolution() {
   local src="$1"
   local dst="$2"
   local target_w="$3"
   local target_h="$4"
+  local crop="${5:-}"
   local cur
   cur="$("${IM_IDENTIFY[@]}" -format '%wx%h' "$src")"
-  if [[ "$cur" == "${target_w}x${target_h}" ]]; then
+  if [[ -z "$crop" && "$cur" == "${target_w}x${target_h}" ]]; then
     if [[ "$src" != "$dst" ]]; then
       mv -f "$src" "$dst"
     fi
   else
-    "${IM_CONVERT[@]}" "$src" -resize "${target_w}x${target_h}!" "$dst"
+    local args=("$src")
+    if [[ -n "$crop" ]]; then
+      args+=(-crop "$crop" +repage)
+    fi
+    args+=(-resize "${target_w}x${target_h}!" "$dst")
+    "${IM_CONVERT[@]}" "${args[@]}"
     if [[ "$src" != "$dst" ]]; then
       rm -f "$src"
     fi
@@ -200,8 +206,19 @@ for sample_path in "${samples[@]}"; do
   rm -f "$vhs_raw"
   go run "$VHS_V2_MOD" "$tape_file" >/dev/null
   raw_dim="$("${IM_IDENTIFY[@]}" -format '%wx%h' "$vhs_raw")"
-  ensure_resolution "$vhs_raw" "$vhs_v2_png" "$target_w" "$target_h"
-  echo "    vhs-v2:             $vhs_v2_png (${raw_dim} -> ${target_w}x${target_h})"
+  # VHS v2.0.1 still reserves legacy ttyd/scrollbar space (25px W, 10px H) in
+  # fitGrid and centers the 80x24 grid (14x25 cells) inside 1150x614.
+  vhs_v2_crop="1120x600+15+7"
+  if [[ "$raw_dim" != "1150x614" ]]; then
+    echo "    warning: unexpected vhs-v2 size ${raw_dim}; skipping crop ${vhs_v2_crop}" >&2
+    vhs_v2_crop=""
+  fi
+  ensure_resolution "$vhs_raw" "$vhs_v2_png" "$target_w" "$target_h" "$vhs_v2_crop"
+  if [[ -n "$vhs_v2_crop" ]]; then
+    echo "    vhs-v2:             $vhs_v2_png (${raw_dim} -> crop ${vhs_v2_crop} -> ${target_w}x${target_h})"
+  else
+    echo "    vhs-v2:             $vhs_v2_png (${raw_dim} -> ${target_w}x${target_h})"
+  fi
 done
 
 echo "Done. Generated PNGs in $OUT_DIR:"
