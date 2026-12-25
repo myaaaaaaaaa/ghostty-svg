@@ -311,7 +311,7 @@ func renderBoxDrawing(cp rune, x, y, cw, ch float64, fill, opacityAttr string) (
 
 		if neg > 0 {
 			b0, b1 := band(neg)
-			stop := c1
+			stop := pc1
 			if pos == 0 && (pNeg > 0 || pPos > 0) {
 				if pNeg == 3 || pPos == 3 {
 					stop = pOutMin + t1
@@ -323,7 +323,7 @@ func renderBoxDrawing(cp rune, x, y, cw, ch float64, fill, opacityAttr string) (
 		}
 		if pos > 0 {
 			b0, b1 := band(pos)
-			s := c0
+			s := pc0
 			if neg == 0 && (pNeg > 0 || pPos > 0) {
 				if pNeg == 3 || pPos == 3 {
 					s = pOutMax - t1

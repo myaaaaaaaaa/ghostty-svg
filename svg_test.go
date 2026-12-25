@@ -163,3 +163,91 @@ func TestDimsValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestBoxDrawingRectsWithinCell(t *testing.T) {
+	const x, y, cw, ch = 230.0, 60.0, 10.0, 20.0
+	for cp := rune(0x2500); cp <= 0x257f; cp++ {
+		els, ok := renderBoxDrawing(cp, x, y, cw, ch, "#ffffff", "")
+		if !ok {
+			t.Errorf("U+%04X not handled", cp)
+			continue
+		}
+		for _, el := range els {
+			if !strings.HasPrefix(el, "<rect ") {
+				continue
+			}
+			var r struct {
+				X float64 `xml:"x,attr"`
+				Y float64 `xml:"y,attr"`
+				W float64 `xml:"width,attr"`
+				H float64 `xml:"height,attr"`
+			}
+			if err := xml.Unmarshal([]byte(el), &r); err != nil {
+				t.Fatalf("U+%04X invalid rect %q: %v", cp, el, err)
+			}
+			if r.W <= 0 || r.H <= 0 {
+				t.Errorf("U+%04X non-positive rect size: %s", cp, el)
+			}
+			if r.X < x-1e-6 || r.Y < y-1e-6 || r.X+r.W > x+cw+1e-6 || r.Y+r.H > y+ch+1e-6 {
+				t.Errorf("U+%04X rect escapes cell [%g,%g]x[%g,%g]: %s", cp, x, x+cw, y, y+ch, el)
+			}
+		}
+	}
+}
+
+func TestWideSpacerSkipsDecorations(t *testing.T) {
+	ulFlags := (ulSingle << underlineShift) | flagStrikethrough | flagOverline
+	cells := map[vtwasm.Coord]vtwasm.Cell{
+		{X: 0, Y: 0}: {String: "漢", FgRGB: 0xffffff, BgRGB: 0x000000, Flags: ulFlags, Wide: wideWide, UlRGB: -1},
+		{X: 1, Y: 0}: {String: "", FgRGB: 0xffffff, BgRGB: 0x000000, Flags: ulFlags, Wide: wideSpacerTail, UlRGB: -1},
+		{X: 2, Y: 0}: {String: "", FgRGB: 0xffffff, BgRGB: 0x000000, Flags: ulFlags, Wide: wideSpacerHead, UlRGB: -1},
+	}
+	svg := buildSVG(cells, svgConfig{cols: 3, rows: 1, cellW: 10, cellH: 20, fontFamily: "monospace", fontSize: 16})
+	var doc struct {
+		Groups []struct {
+			Rects []struct {
+				W float64 `xml:"width,attr"`
+			} `xml:"rect"`
+		} `xml:"g"`
+	}
+	if err := xml.Unmarshal([]byte(svg), &doc); err != nil {
+		t.Fatalf("invalid SVG XML: %v", err)
+	}
+	// Group 0 is backgrounds; group 1 is decorations (since no block/box glyphs).
+	if len(doc.Groups) < 2 {
+		t.Fatalf("expected decoration group in SVG:\n%s", svg)
+	}
+	decos := doc.Groups[1].Rects
+	if len(decos) != 3 {
+		t.Fatalf("got %d decoration rects, want 3 (only from wideWide cell):\n%s", len(decos), svg)
+	}
+	for i, r := range decos {
+		if r.W != 20 {
+			t.Errorf("decoration %d width = %g, want 20", i, r.W)
+		}
+	}
+}
+
+func TestCurlyUnderlineWithinCellAndSymmetric(t *testing.T) {
+	els := renderDecorations(0, 40, 10, 20, ulCurly, "#ff0000", "#ff0000", 0, "")
+	if len(els) != 1 {
+		t.Fatalf("expected 1 curly path, got %d", len(els))
+	}
+	want := `M0,56.75Q2.5,54.75,5,56.75Q7.5,58.75,10,56.75V58Q7.5,60,5,58Q2.5,56,0,58Z`
+	if !strings.Contains(els[0], want) {
+		t.Errorf("unexpected curly path:\n got: %s\nwant fragment: %s", els[0], want)
+	}
+}
+
+func TestIsXMLTextRune(t *testing.T) {
+	for _, r := range []rune{0x00, 0x1f, 0x7f, 0x80, 0x9f, 0xd800, 0xdfff, 0xfdd0, 0xfdef, 0xfffe, 0xffff, 0x1fffe, 0x10ffff} {
+		if isXMLTextRune(r) {
+			t.Errorf("isXMLTextRune(U+%04X) = true, want false", r)
+		}
+	}
+	for _, r := range []rune{' ', 'A', '~', 0x00a0, 0xfffd, '漢', '🚀'} {
+		if !isXMLTextRune(r) {
+			t.Errorf("isXMLTextRune(U+%04X) = false, want true", r)
+		}
+	}
+}

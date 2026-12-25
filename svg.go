@@ -82,9 +82,10 @@ func fmtNum(v float64) string {
 }
 
 func isXMLTextRune(r rune) bool {
-	return r >= 0x20 &&
-		r != 0x7f &&
-		(r <= 0xd7ff || (r >= 0xe000 && r <= 0xfffd) || (r >= 0x10000 && r <= 0x10ffff))
+	if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || (r >= 0xd800 && r <= 0xdfff) || (r >= 0xfdd0 && r <= 0xfdef) || r&0xfffe == 0xfffe {
+		return false
+	}
+	return r <= 0x10ffff
 }
 
 func filterXMLText(s string) string {
@@ -136,7 +137,7 @@ func renderDecorations(x, y, w, ch float64, ulStyle uint32, ulFill, fgFill strin
 		els = append(els, svgRect(x, ulY, dash, t, ulFill, opacityAttr))
 	case ulCurly:
 		amp := max(1.0, ch/10)
-		baseY := min(y+ch-t, ulY)
+		baseY := max(y, min(y+ch-t-amp, ulY))
 		q1X := x + w/4
 		midX := x + w/2
 		q3X := x + 3*w/4
@@ -301,14 +302,11 @@ func buildSVG(cells map[vtwasm.Coord]vtwasm.Cell, cfg svgConfig) string {
 			}
 			w := float64(span * cfg.cellW)
 
-			if cell.Flags&flagInvisible != 0 {
+			if cell.Flags&flagInvisible != 0 || cell.Wide == wideSpacerTail || cell.Wide == wideSpacerHead {
 				continue
 			}
 			if ulStyle != ulNone || cell.Flags&(flagStrikethrough|flagOverline) != 0 {
 				decoEls = append(decoEls, renderDecorations(x, y, w, ch, ulStyle, ulFill, fgFill, cell.Flags, opacityAttr)...)
-			}
-			if cell.Wide == wideSpacerTail || cell.Wide == wideSpacerHead {
-				continue
 			}
 			if cell.String == "" || cell.String == " " || cell.String == "\x00" {
 				continue
