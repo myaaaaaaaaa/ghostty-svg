@@ -52,6 +52,7 @@ Keep the sample generator local (`./samples/...`) on both sides so samples don't
 - `ghostty-svg` (local and `@latest`, converted to PNG via headless Chrome)
 - Charmbracelet VHS (`v0.12.1` and `v2.0.1`)
 - VTE (`extern/vte_shot.py` via PyGObject/GTK3)
+- `foot` (`extern/foot_shot.sh` via Weston under Xvfb)
 
 Because this is heavyweight (it downloads/builds VHS v0 and v2, launches headless Chrome, and requires extra system packages), **only run it upon user request**. If visual comparison seems appropriate, recommend running it to the user.
 
@@ -60,7 +61,7 @@ External terminal screenshot tools in `extern/` are purely used for reference, s
 Before running `extern/compare.sh`, install its dependencies (Ubuntu/Debian) and ensure Chrome/Chromium is available (or set `CHROME_EXECUTABLE`):
 
 ```sh
-sudo apt-get update && sudo apt-get install -y imagemagick ffmpeg ttyd python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91 xvfb
+sudo apt-get update && sudo apt-get install -y imagemagick ffmpeg ttyd python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91 xvfb foot weston
 ```
 
 `extern/compare.sh` accepts a single argument: the output directory.

@@ -48,7 +48,7 @@ else
   exit 1
 fi
 
-for cmd in go ffmpeg ttyd; do
+for cmd in go ffmpeg ttyd foot weston weston-screenshooter; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
     echo "Error: '$cmd' is required on PATH." >&2
     exit 1
@@ -61,12 +61,13 @@ if [[ ! -x "$VTE_PYTHON" ]] || ! "$VTE_PYTHON" -c 'import gi; gi.require_version
   exit 1
 fi
 
+if [[ -z "${DISPLAY:-}" ]] && ! command -v xvfb-run >/dev/null 2>&1; then
+  echo "Error: DISPLAY is unset and 'xvfb-run' is not installed (xvfb)." >&2
+  exit 1
+fi
+
 VTE_CMD=("$VTE_PYTHON" "$SCRIPT_DIR/vte_shot.py")
 if [[ -z "${DISPLAY:-}" && -z "${WAYLAND_DISPLAY:-}" ]]; then
-  if ! command -v xvfb-run >/dev/null 2>&1; then
-    echo "Error: DISPLAY/WAYLAND_DISPLAY is unset and 'xvfb-run' is not installed (xvfb)." >&2
-    exit 1
-  fi
   VTE_CMD=(xvfb-run -a "${VTE_CMD[@]}")
 fi
 
@@ -250,6 +251,18 @@ for sample_path in "${samples[@]}"; do
   raw_dim="$("${IM_IDENTIFY[@]}" -format '%wx%h' "$vte_raw")"
   ensure_resolution "$vte_raw" "$vte_png" "$target_w" "$target_h"
   echo "    vte:                $vte_png (${raw_dim} -> ${target_w}x${target_h})"
+
+  # foot (Weston X11 backend under Xvfb)
+  foot_raw="$TMP_DIR/${sample}-foot.png"
+  foot_png="$OUT_DIR/${sample}-foot.png"
+  foot_err="$TMP_DIR/foot.err"
+  if ! bash "$SCRIPT_DIR/foot_shot.sh" "$vt_file" "$foot_raw" 2>"$foot_err"; then
+    cat "$foot_err" >&2
+    exit 1
+  fi
+  raw_dim="$("${IM_IDENTIFY[@]}" -format '%wx%h' "$foot_raw")"
+  ensure_resolution "$foot_raw" "$foot_png" "$target_w" "$target_h"
+  echo "    foot:               $foot_png (${raw_dim} -> ${target_w}x${target_h})"
 done
 
 echo "Done. Generated PNGs in $OUT_DIR:"
