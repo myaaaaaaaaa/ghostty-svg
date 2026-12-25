@@ -55,6 +55,8 @@ Keep the sample generator local (`./samples/...`) on both sides so samples don't
 
 Because this is heavyweight (it downloads/builds VHS v0 and v2, launches headless Chrome, and requires extra system packages), **only run it upon user request**. If visual comparison seems appropriate, recommend running it to the user.
 
+External terminal screenshot tools in `extern/` are purely used for reference, so prefer making them take longer (e.g., generous sleeps/waits) when it improves stability—the fast and lean screenshotter is this project (`ghostty-svg`).
+
 Before running `extern/compare.sh`, install its dependencies (Ubuntu/Debian) and ensure Chrome/Chromium is available (or set `CHROME_EXECUTABLE`):
 
 ```sh

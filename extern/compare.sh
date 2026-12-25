@@ -137,7 +137,10 @@ ensure_resolution() {
 # Write a single VHS tape compatible with both v0.12.1 and v2.0.1.
 # - `Set Columns 80` / `Set Rows 24` keeps the 80x24 samples from wrapping.
 # - `Set Padding 0` / `Set Margin 0` / `Set BorderRadius 0` disables VHS framing.
-# - `sleep 5` keeps bash from printing a prompt over row 24 before Screenshot.
+# - `Wait` ensures bash is ready before typing the command.
+# - `printf '\033[?25l'` runs before `cat` so the cursor is hidden before heavy rendering.
+# - `Sleep 5s` gives VHS v0's xterm.js canvas renderer generous time to finish.
+# - `sleep 10` keeps bash from printing a prompt over row 24 before Screenshot.
 # - `Sleep 100ms` after `Show` ensures v0.12.1 captures at least one frame.
 write_vhs_tape() {
   local vt_file="$1"
@@ -155,9 +158,10 @@ Set CursorBlink false
 Set TypingSpeed 1ms
 
 Hide
-Type "clear && cat '${vt_file}' && printf '\033[?25l' && sleep 5"
+Wait
+Type "clear && printf '\033[?25l' && cat '${vt_file}' && sleep 10"
 Enter
-Sleep 1s
+Sleep 5s
 Show
 
 Screenshot "${raw_png}"
