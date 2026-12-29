@@ -116,9 +116,6 @@ void run(uint32_t init_cols, uint32_t init_rows) {
       GhosttyResult gr;
       while ((gr = ghostty_grid_ref_graphemes(&ref, cp_buf, cp_cap, &cp_count)) ==
              GHOSTTY_OUT_OF_SPACE) {
-        if (cp_buf != NULL) {
-          ghostty_free(NULL, (uint8_t *)cp_buf, cp_cap * sizeof(uint32_t));
-        }
         cp_cap = cp_count;
         cp_buf = (uint32_t *)ghostty_alloc(NULL, cp_cap * sizeof(uint32_t));
         if (cp_buf == NULL) {
@@ -171,10 +168,4 @@ void run(uint32_t init_cols, uint32_t init_rows) {
           wrap ? 1 : 0);
     }
   }
-
-  if (cp_buf != NULL) {
-    ghostty_free(NULL, (uint8_t *)cp_buf, cp_cap * sizeof(uint32_t));
-  }
-
-  ghostty_terminal_free(terminal);
 }

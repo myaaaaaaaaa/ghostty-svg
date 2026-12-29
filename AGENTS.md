@@ -1,5 +1,9 @@
 # Agents Guide
 
+## Coding philosophy
+
+- **Treat Wasm memory as a single-shot arena:** Each CLI run creates a fresh Wasm instance (`vtwasm.New`), invokes `run` once, and lets Go's GC reclaim the entire linear memory afterward. Do not call `ghostty_free` or `ghostty_terminal_free` in `vt-wasm-src/main.c` — skipping teardown keeps the wrapper simpler and allows `-Osmall` to drop unused destructor code from the Wasm binary (and generated Go code).
+
 ## Testing changes to `vt-wasm-src/`
 
 When modifying `vt-wasm-src/` (e.g., `main.c` or `flake.nix`), rebuild the Wasm binary and regenerate the Go bindings locally to test your changes:
