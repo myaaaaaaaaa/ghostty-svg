@@ -337,11 +337,6 @@ func renderBoxDrawing(cp rune, x, y, cw, ch float64, fill, opacityAttr string) (
 		return els, true
 	}
 
-	spec := boxArms[cp-0x2500]
-	if spec == (armSpec{}) {
-		return nil, false
-	}
-
 	var els []string
 	emitAxis := func(arms, perp [2]uint8, along, cross axisGeom, vertical bool) {
 		neg, pos := arms[0], arms[1]
@@ -407,10 +402,13 @@ func renderBoxDrawing(cp rune, x, y, cw, ch float64, fill, opacityAttr string) (
 		}
 	}
 
-	h := [2]uint8{spec[0], spec[1]}
-	v := [2]uint8{spec[2], spec[3]}
-	emitAxis(h, v, ax, ay, false)
-	emitAxis(v, h, ay, ax, true)
+	if spec := boxArms[cp-0x2500]; spec != (armSpec{}) {
+		h := [2]uint8{spec[0], spec[1]}
+		v := [2]uint8{spec[2], spec[3]}
+		emitAxis(h, v, ax, ay, false)
+		emitAxis(v, h, ay, ax, true)
+		return els, true
+	}
 
-	return els, true
+	panic(fmt.Sprintf("unhandled box drawing codepoint U+%04X", cp))
 }

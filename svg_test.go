@@ -463,3 +463,9 @@ func TestRunCLIFlagsAndErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderBoxDrawingNoPanic(t *testing.T) {
+	for cp := rune(0x2401); cp < 0x2600; cp++ {
+		renderBoxDrawing(cp, 0, 0, 10, 20, "#ffffff", "")
+	}
+}
