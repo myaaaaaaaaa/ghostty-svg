@@ -251,3 +251,215 @@ func TestIsXMLTextRune(t *testing.T) {
 		}
 	}
 }
+
+func TestQuadrantTruthTables(t *testing.T) {
+	if got := renderQuadrants(0, 0, 0, 10, 20, "#fff", ""); got != "" {
+		t.Fatalf("mask 0 = %q, want empty string", got)
+	}
+	for mask := uint8(1); mask <= 0xf; mask++ {
+		raw := renderQuadrants(mask, 10, 20, 10, 20, "#abcdef", "")
+		var g struct {
+			Rects []struct{} `xml:"rect"`
+			Paths []struct{} `xml:"path"`
+		}
+		if err := xml.Unmarshal([]byte("<g>"+raw+"</g>"), &g); err != nil {
+			t.Fatalf("mask %04b produced invalid XML %q: %v", mask, raw, err)
+		}
+		switch mask {
+		case qTL | qBR, qTR | qBL: // diagonals: 2 rects, 0 paths
+			if len(g.Rects) != 2 || len(g.Paths) != 0 {
+				t.Errorf("mask %04b: got %d rects, %d paths; want 2 rects, 0 paths", mask, len(g.Rects), len(g.Paths))
+			}
+		case qTL | qBL | qBR, qTL | qTR | qBL, qTL | qTR | qBR, qTR | qBL | qBR: // 3-quadrant L-shapes: 1 path
+			if len(g.Rects) != 0 || len(g.Paths) != 1 {
+				t.Errorf("mask %04b: got %d rects, %d paths; want 0 rects, 1 path", mask, len(g.Rects), len(g.Paths))
+			}
+		default: // 1-quadrant, 2-adjacent, or full block: 1 rect
+			if len(g.Rects) != 1 || len(g.Paths) != 0 {
+				t.Errorf("mask %04b: got %d rects, %d paths; want 1 rect, 0 paths", mask, len(g.Rects), len(g.Paths))
+			}
+		}
+	}
+}
+
+func TestAllGlyphsValidXMLAcrossCellSizes(t *testing.T) {
+	for _, cp := range []rune{0x24ff, 0x25a0, 'A'} {
+		if _, ok := renderGlyph(cp, 0, 0, 10, 20, "#fff", ""); ok {
+			t.Errorf("renderGlyph(U+%04X) unexpectedly handled out-of-range rune", cp)
+		}
+	}
+
+	sizes := []dims{{3, 5}, {9, 17}, {10, 20}, {20, 20}}
+	for _, sz := range sizes {
+		cw, ch := float64(sz.w), float64(sz.h)
+		for cp := rune(0x2500); cp <= 0x259f; cp++ {
+			els, ok := renderGlyph(cp, 10, 20, cw, ch, "#123456", ` opacity="0.5"`)
+			if !ok || len(els) == 0 {
+				t.Errorf("cell %s U+%04X: renderGlyph returned ok=%v len=%d", sz.String(), cp, ok, len(els))
+				continue
+			}
+			var g struct {
+				Rects []struct {
+					X, Y, W, H float64 `xml:",attr"`
+					Fill       string  `xml:"fill,attr"`
+					Opacity    string  `xml:"opacity,attr"`
+				} `xml:"rect"`
+				Paths []struct {
+					D       string `xml:"d,attr"`
+					Fill    string `xml:"fill,attr"`
+					Opacity string `xml:"opacity,attr"`
+				} `xml:"path"`
+			}
+			wrapped := "<g>" + strings.Join(els, "") + "</g>"
+			if err := xml.Unmarshal([]byte(wrapped), &g); err != nil {
+				t.Fatalf("cell %s U+%04X invalid XML %q: %v", sz.String(), cp, wrapped, err)
+			}
+			if len(g.Rects)+len(g.Paths) == 0 {
+				t.Errorf("cell %s U+%04X emitted no rect or path elements", sz.String(), cp)
+			}
+			for _, r := range g.Rects {
+				if r.Fill != "#123456" || r.Opacity != "0.5" {
+					t.Errorf("cell %s U+%04X unexpected rect attrs: %+v", sz.String(), cp, r)
+				}
+			}
+			for _, p := range g.Paths {
+				if p.D == "" || p.Fill != "#123456" || p.Opacity != "0.5" {
+					t.Errorf("cell %s U+%04X unexpected path attrs: %+v", sz.String(), cp, p)
+				}
+			}
+		}
+	}
+
+	// Multi-rune combining sequences should fall back to <text>, not custom vector glyphs.
+	cells := map[vtwasm.Coord]vtwasm.Cell{
+		{X: 0, Y: 0}: {String: "█\u0301", FgRGB: 0xffffff, UlRGB: -1},
+		{X: 1, Y: 0}: {String: "─\u0301", FgRGB: 0xffffff, UlRGB: -1},
+	}
+	svg := buildSVG(cells, svgConfig{cols: 2, rows: 1, cellW: 10, cellH: 20, fontFamily: "monospace", fontSize: 16})
+	for _, want := range []string{">█\u0301</text>", ">─\u0301</text>"} {
+		if !strings.Contains(svg, want) {
+			t.Errorf("expected combining glyph fallback %q in:\n%s", want, svg)
+		}
+	}
+}
+
+func TestBoxDrawingJunctionsAndMerging(t *testing.T) {
+	cases := []struct {
+		cp   rune
+		want int
+	}{
+		{'─', 1}, {'━', 1}, {'│', 1}, {'┃', 1},
+		{'┼', 2}, // continuous horizontal + continuous vertical
+		{'╬', 8}, // 4 split double-rail segments per axis (inner cross gap preserved)
+	}
+	for _, tc := range cases {
+		els, ok := renderBoxDrawing(tc.cp, 0, 0, 10, 20, "#ffffff", "")
+		if !ok {
+			t.Fatalf("U+%04X not handled", tc.cp)
+		}
+		if len(els) != tc.want {
+			t.Errorf("%c (U+%04X): got %d elements, want %d:\n%s", tc.cp, tc.cp, len(els), tc.want, strings.Join(els, "\n"))
+		}
+	}
+}
+
+func TestDecorationsAndCellFlags(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		style   uint32
+		wantEl  string
+		wantSub string
+	}{
+		{"single", ulSingle, "<rect ", `fill="#00ff00"`},
+		{"double", ulDouble, "<rect ", `fill="#00ff00"`},
+		{"dotted", ulDotted, "<rect ", `fill="#00ff00"`},
+		{"dashed", ulDashed, "<rect ", `fill="#00ff00"`},
+		{"curly", ulCurly, "<path ", `fill="#00ff00"`},
+	} {
+		els := renderDecorations(0, 0, 10, 20, tc.style, "#00ff00", "#ff0000", flagStrikethrough|flagOverline, ` opacity="0.5"`)
+		if len(els) < 3 {
+			t.Fatalf("%s: expected at least 3 elements (underline + strike + overline), got %d", tc.name, len(els))
+		}
+		if !strings.HasPrefix(els[0], tc.wantEl) || !strings.Contains(els[0], tc.wantSub) || !strings.Contains(els[0], `opacity="0.5"`) {
+			t.Errorf("%s: unexpected underline element %q", tc.name, els[0])
+		}
+		// Strikethrough and overline must use fgFill, not ulFill.
+		for i := len(els) - 2; i < len(els); i++ {
+			if !strings.Contains(els[i], `fill="#ff0000"`) {
+				t.Errorf("%s: decoration %d expected fgFill #ff0000, got %q", tc.name, i, els[i])
+			}
+		}
+	}
+
+	if got := fmtNum(-0.0); got != "0" {
+		t.Errorf("fmtNum(-0.0) = %q, want %q", got, "0")
+	}
+
+	cells := map[vtwasm.Coord]vtwasm.Cell{
+		// Inverse + faint text
+		{X: 0, Y: 0}: {String: "I", FgRGB: 0x111111, BgRGB: 0xeeeeee, Flags: flagInverse | flagFaint, UlRGB: -1},
+		// Invisible cell keeps its background but suppresses glyph/deco/text
+		{X: 1, Y: 0}: {String: "X", FgRGB: 0xff0000, BgRGB: 0x223344, Flags: flagInvisible | (ulSingle << underlineShift), UlRGB: 0x00ff00},
+		// Whitespace cell still draws decorations
+		{X: 2, Y: 0}: {String: " ", FgRGB: 0xffffff, BgRGB: 0x000000, Flags: ulSingle << underlineShift, UlRGB: -1},
+		// NUL cell with decoration draws decoration, no text
+		{X: 3, Y: 0}: {String: "\x00", FgRGB: 0xffffff, BgRGB: 0x000000, Flags: flagOverline, UlRGB: -1},
+		// Control-only string filters to empty
+		{X: 4, Y: 0}: {String: "\x07\x1b", FgRGB: 0xffffff, BgRGB: 0x000000, UlRGB: -1},
+	}
+	svg := buildSVG(cells, svgConfig{cols: 5, rows: 1, cellW: 10, cellH: 20, fontFamily: `A "B" <C>`, fontSize: 16})
+	for _, want := range []string{
+		`font-family="A &quot;B&quot; &lt;C&gt;"`,
+		`fill="#eeeeee" fill-opacity="0.5">I</text>`,
+		`fill="#111111"`, // inverted bg of cell (0,0)
+		`fill="#223344"`, // background preserved for invisible cell (1,0)
+	} {
+		if !strings.Contains(svg, want) {
+			t.Errorf("SVG missing %q:\n%s", want, svg)
+		}
+	}
+	if strings.Contains(svg, ">X</text>") || strings.Contains(svg, `fill="#00ff00"`) {
+		t.Errorf("invisible cell leaked text or decoration:\n%s", svg)
+	}
+	if strings.Count(svg, "<text ") != 1 {
+		t.Errorf("expected exactly 1 <text> element, got %d:\n%s", strings.Count(svg, "<text "), svg)
+	}
+}
+
+func TestRunCLIFlagsAndErrors(t *testing.T) {
+	var d dims
+	if err := d.Set("80X24"); err != nil || d.String() != "80x24" {
+		t.Fatalf("dims.Set(80X24) = (%v, %s), want (nil, 80x24)", err, d.String())
+	}
+
+	// -h and -help return nil error and print usage to stderr with empty stdout.
+	for _, flag := range []string{"-h", "-help"} {
+		var out, errBuf bytes.Buffer
+		if err := run([]string{flag}, strings.NewReader(""), &out, &errBuf); err != nil {
+			t.Errorf("run(%s) unexpected error: %v", flag, err)
+		}
+		if out.Len() != 0 {
+			t.Errorf("run(%s) wrote unexpected stdout: %s", flag, out.String())
+		}
+		if !strings.Contains(errBuf.String(), "Usage: ghostty-svg") {
+			t.Errorf("run(%s) missing usage text in stderr: %q", flag, errBuf.String())
+		}
+	}
+
+	badArgs := [][]string{
+		{"extra"},
+		{"-unknown"},
+		{"-size", "0x24"},
+		{"-cell", "10xbad"},
+		{"-font-size", "0"},
+		{"-font-size", "-1"},
+		{"-font-size", "NaN"},
+		{"-font-size", "+Inf"},
+	}
+	for _, args := range badArgs {
+		var out, errBuf bytes.Buffer
+		if err := run(args, strings.NewReader(""), &out, &errBuf); err == nil {
+			t.Errorf("run(%v) expected error, got nil", args)
+		}
+	}
+}

@@ -20,18 +20,26 @@ func (d *dims) String() string {
 	return fmt.Sprintf("%dx%d", d.w, d.h)
 }
 
+func parsePositiveInt(s, name string) (int, error) {
+	v, err := strconv.Atoi(s)
+	if err != nil || v < 1 {
+		return 0, fmt.Errorf("%s must be an integer >= 1", name)
+	}
+	return v, nil
+}
+
 func (d *dims) Set(raw string) error {
 	wStr, hStr, ok := strings.Cut(strings.ToLower(raw), "x")
 	if !ok {
 		return fmt.Errorf("expected WxH (e.g. 80x24)")
 	}
-	w, err := strconv.Atoi(wStr)
-	if err != nil || w < 1 {
-		return fmt.Errorf("width must be an integer >= 1")
+	w, err := parsePositiveInt(wStr, "width")
+	if err != nil {
+		return err
 	}
-	h, err := strconv.Atoi(hStr)
-	if err != nil || h < 1 {
-		return fmt.Errorf("height must be an integer >= 1")
+	h, err := parsePositiveInt(hStr, "height")
+	if err != nil {
+		return err
 	}
 	d.w, d.h = w, h
 	return nil
@@ -50,17 +58,16 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 
 	size := dims{w: 80, h: 24}
 	cell := dims{w: 10, h: 20}
-	var (
-		fontFamily string
-		fontSize   float64
-		opt        bool
-	)
+	cfg := svgConfig{
+		fontFamily: "monospace",
+		fontSize:   16,
+	}
 
 	fs.Var(&size, "size", "Terminal dimensions in cells (WxH)")
 	fs.Var(&cell, "cell", "Cell dimensions in pixels (WxH)")
-	fs.StringVar(&fontFamily, "font-family", "monospace", "SVG font-family")
-	fs.Float64Var(&fontSize, "font-size", 16, "SVG font-size in pixels")
-	fs.BoolVar(&opt, "opt", false, "Enable SVG optimizations (inline pixelated PNG background)")
+	fs.StringVar(&cfg.fontFamily, "font-family", cfg.fontFamily, "SVG font-family")
+	fs.Float64Var(&cfg.fontSize, "font-size", cfg.fontSize, "SVG font-size in pixels")
+	fs.BoolVar(&cfg.opt, "opt", false, "Enable SVG optimizations (inline pixelated PNG background)")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: ghostty-svg [options] < input.vt > output.svg")
 		fmt.Fprintln(stderr, "")
@@ -79,8 +86,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument: %s", fs.Arg(0))
 	}
-	if math.IsNaN(fontSize) || math.IsInf(fontSize, 0) || fontSize <= 0 {
-		return fmt.Errorf("invalid -font-size %v: must be > 0", fontSize)
+	if math.IsNaN(cfg.fontSize) || math.IsInf(cfg.fontSize, 0) || cfg.fontSize <= 0 {
+		return fmt.Errorf("invalid -font-size %v: must be > 0", cfg.fontSize)
 	}
 
 	input, err := io.ReadAll(stdin)
@@ -92,15 +99,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	m := vtwasm.New(&e)
 	m.Xrun(int32(size.w), int32(size.h))
 
-	cfg := svgConfig{
-		cols:       size.w,
-		rows:       size.h,
-		cellW:      cell.w,
-		cellH:      cell.h,
-		fontFamily: fontFamily,
-		fontSize:   fontSize,
-		opt:        opt,
-	}
+	cfg.cols, cfg.rows = size.w, size.h
+	cfg.cellW, cfg.cellH = cell.w, cell.h
 
 	_, err = io.WriteString(stdout, buildSVG(e.Cells, cfg))
 	return err

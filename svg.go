@@ -55,6 +55,10 @@ type svgConfig struct {
 	opt        bool
 }
 
+func (cfg svgConfig) pixelSize() (int, int) {
+	return cfg.cols * cfg.cellW, cfg.rows * cfg.cellH
+}
+
 var xmlEscaper = strings.NewReplacer(
 	"&", "&amp;",
 	"<", "&lt;",
@@ -99,11 +103,19 @@ func filterXMLText(s string) string {
 	return b.String()
 }
 
-func effectiveBG(c vtwasm.Cell) uint32 {
+func cellColors(c vtwasm.Cell) (fg, bg uint32) {
 	if c.Flags&flagInverse != 0 {
-		return c.FgRGB
+		return c.BgRGB, c.FgRGB
 	}
-	return c.BgRGB
+	return c.FgRGB, c.BgRGB
+}
+
+func cellBGAt(cells map[vtwasm.Coord]vtwasm.Cell, x, y int, fallback uint32) uint32 {
+	if cell, ok := cells[vtwasm.Coord{X: x, Y: y}]; ok {
+		_, bg := cellColors(cell)
+		return bg
+	}
+	return fallback
 }
 
 func svgRect(x, y, w, h float64, fill, extra string) string {
@@ -119,22 +131,25 @@ func renderDecorations(x, y, w, ch float64, ulStyle uint32, ulFill, fgFill strin
 	var els []string
 	t := max(1.0, ch/16)
 	ulY := y + ch - max(t, ch/8)
+	hbar := func(rx, ry, rw float64, fill string) string {
+		return svgRect(rx, ry, rw, t, fill, opacityAttr)
+	}
 
 	switch ulStyle {
 	case ulSingle:
-		els = append(els, svgRect(x, ulY, w, t, ulFill, opacityAttr))
+		els = append(els, hbar(x, ulY, w, ulFill))
 	case ulDouble:
 		topY := max(y, ulY-2*t)
-		els = append(els, svgRect(x, topY, w, t, ulFill, opacityAttr))
-		els = append(els, svgRect(x, ulY, w, t, ulFill, opacityAttr))
+		els = append(els, hbar(x, topY, w, ulFill))
+		els = append(els, hbar(x, ulY, w, ulFill))
 	case ulDotted:
 		step := 2 * t
 		for dx := 0.0; dx < w; dx += step {
-			els = append(els, svgRect(x+dx, ulY, min(t, w-dx), t, ulFill, opacityAttr))
+			els = append(els, hbar(x+dx, ulY, min(t, w-dx), ulFill))
 		}
 	case ulDashed:
 		dash := max(1.0, w/2)
-		els = append(els, svgRect(x, ulY, dash, t, ulFill, opacityAttr))
+		els = append(els, hbar(x, ulY, dash, ulFill))
 	case ulCurly:
 		amp := max(1.0, ch/10)
 		baseY := max(y, min(y+ch-t-amp, ulY))
@@ -157,13 +172,32 @@ func renderDecorations(x, y, w, ch float64, ulStyle uint32, ulFill, fgFill strin
 	}
 
 	if flags&flagStrikethrough != 0 {
-		els = append(els, svgRect(x, y+(ch-t)/2, w, t, fgFill, opacityAttr))
+		els = append(els, hbar(x, y+(ch-t)/2, w, fgFill))
 	}
 	if flags&flagOverline != 0 {
-		els = append(els, svgRect(x, y, w, t, fgFill, opacityAttr))
+		els = append(els, hbar(x, y, w, fgFill))
 	}
 
 	return els
+}
+
+func renderTextElement(text string, x, y, w, ch float64, fgFill string, flags uint32, fontSize float64) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, `<text x="%s" y="%s" fill="%s"`,
+		fmtNum(x+w/2), fmtNum(y+ch/2+fontSize*0.35), fgFill)
+	if flags&flagBold != 0 {
+		b.WriteString(` font-weight="bold"`)
+	}
+	if flags&flagItalic != 0 {
+		b.WriteString(` font-style="italic"`)
+	}
+	if flags&flagFaint != 0 {
+		b.WriteString(` fill-opacity="0.5"`)
+	}
+	b.WriteByte('>')
+	b.WriteString(escapeXML(text))
+	b.WriteString(`</text>`)
+	return b.String()
 }
 
 func mostFrequentBG(cells map[vtwasm.Coord]vtwasm.Cell, cols, rows int) uint32 {
@@ -174,7 +208,8 @@ func mostFrequentBG(cells map[vtwasm.Coord]vtwasm.Cell, cols, rows int) uint32 {
 			if !ok {
 				continue
 			}
-			counts[effectiveBG(cell)]++
+			_, bg := cellColors(cell)
+			counts[bg]++
 		}
 	}
 
@@ -189,14 +224,12 @@ func mostFrequentBG(cells map[vtwasm.Coord]vtwasm.Cell, cols, rows int) uint32 {
 	return baseBG
 }
 
-func buildBackgroundPNG(out *strings.Builder, cells map[vtwasm.Coord]vtwasm.Cell, cfg svgConfig, width, height int, baseBG uint32) {
+func buildBackgroundPNG(out *strings.Builder, cells map[vtwasm.Coord]vtwasm.Cell, cfg svgConfig, baseBG uint32) {
+	width, height := cfg.pixelSize()
 	img := image.NewRGBA(image.Rect(0, 0, cfg.cols, cfg.rows))
 	for r := range cfg.rows {
 		for c := range cfg.cols {
-			bg := baseBG
-			if cell, ok := cells[vtwasm.Coord{X: c, Y: r}]; ok {
-				bg = effectiveBG(cell)
-			}
+			bg := cellBGAt(cells, c, r, baseBG)
 			img.SetRGBA(c, r, color.RGBA{
 				R: uint8(bg >> 16),
 				G: uint8(bg >> 8),
@@ -218,27 +251,25 @@ func buildBackgroundPNG(out *strings.Builder, cells map[vtwasm.Coord]vtwasm.Cell
 	)
 }
 
-func buildBackgroundRects(out *strings.Builder, cells map[vtwasm.Coord]vtwasm.Cell, cfg svgConfig, width, height int, baseBG uint32) {
+func buildBackgroundRects(out *strings.Builder, cells map[vtwasm.Coord]vtwasm.Cell, cfg svgConfig, baseBG uint32) {
+	width, height := cfg.pixelSize()
 	bgEls := []string{
-		fmt.Sprintf(`<rect x="0" y="0" width="%d" height="%d" fill="%s"/>`, width, height, hexColor(baseBG)),
+		svgRect(0, 0, float64(width), float64(height), hexColor(baseBG), ""),
 	}
 	for r := range cfg.rows {
-		yInt := r * cfg.cellH
+		y := float64(r * cfg.cellH)
 		// Coalesce horizontal runs of matching non-base background cells on exact integer boundaries.
 		runStart := 0
 		runBG := baseBG
 		for c := 0; c <= cfg.cols; c++ {
 			effBG := baseBG
 			if c < cfg.cols {
-				if cell, ok := cells[vtwasm.Coord{X: c, Y: r}]; ok {
-					effBG = effectiveBG(cell)
-				}
+				effBG = cellBGAt(cells, c, r, baseBG)
 			}
 			if effBG != runBG {
 				if runBG != baseBG {
-					bgEls = append(bgEls, fmt.Sprintf(
-						`<rect x="%d" y="%d" width="%d" height="%d" fill="%s"/>`,
-						runStart*cfg.cellW, yInt, (c-runStart)*cfg.cellW, cfg.cellH, hexColor(runBG),
+					bgEls = append(bgEls, svgRect(
+						float64(runStart*cfg.cellW), y, float64((c-runStart)*cfg.cellW), float64(cfg.cellH), hexColor(runBG), "",
 					))
 				}
 				runStart = c
@@ -250,8 +281,7 @@ func buildBackgroundRects(out *strings.Builder, cells map[vtwasm.Coord]vtwasm.Ce
 }
 
 func buildSVG(cells map[vtwasm.Coord]vtwasm.Cell, cfg svgConfig) string {
-	width := cfg.cols * cfg.cellW
-	height := cfg.rows * cfg.cellH
+	width, height := cfg.pixelSize()
 	ch := float64(cfg.cellH)
 	baseBG := mostFrequentBG(cells, cfg.cols, cfg.rows)
 
@@ -260,9 +290,9 @@ func buildSVG(cells map[vtwasm.Coord]vtwasm.Cell, cfg svgConfig) string {
 		width, height, width, height)
 
 	if cfg.opt {
-		buildBackgroundPNG(&out, cells, cfg, width, height, baseBG)
+		buildBackgroundPNG(&out, cells, cfg, baseBG)
 	} else {
-		buildBackgroundRects(&out, cells, cfg, width, height, baseBG)
+		buildBackgroundRects(&out, cells, cfg, baseBG)
 	}
 
 	var glyphEls []string
@@ -275,24 +305,19 @@ func buildSVG(cells map[vtwasm.Coord]vtwasm.Cell, cfg svgConfig) string {
 		// Render block elements, box drawing, decorations, and centered text.
 		for c := range cfg.cols {
 			cell, ok := cells[vtwasm.Coord{X: c, Y: r}]
-			if !ok {
+			if !ok || cell.Flags&flagInvisible != 0 || cell.Wide == wideSpacerTail || cell.Wide == wideSpacerHead {
 				continue
 			}
 
 			x := float64(c * cfg.cellW)
-			inverse := cell.Flags&flagInverse != 0
-			effFG := cell.FgRGB
-			if inverse {
-				effFG = cell.BgRGB
-			}
+			effFG, _ := cellColors(cell)
 			fgFill := hexColor(effFG)
 			ulFill := fgFill
 			if cell.UlRGB >= 0 {
 				ulFill = hexColor(uint32(cell.UlRGB))
 			}
-			faint := cell.Flags&flagFaint != 0
 			opacityAttr := ""
-			if faint {
+			if cell.Flags&flagFaint != 0 {
 				opacityAttr = ` opacity="0.5"`
 			}
 			ulStyle := (cell.Flags & underlineMask) >> underlineShift
@@ -302,9 +327,6 @@ func buildSVG(cells map[vtwasm.Coord]vtwasm.Cell, cfg svgConfig) string {
 			}
 			w := float64(span * cfg.cellW)
 
-			if cell.Flags&flagInvisible != 0 || cell.Wide == wideSpacerTail || cell.Wide == wideSpacerHead {
-				continue
-			}
 			if ulStyle != ulNone || cell.Flags&(flagStrikethrough|flagOverline) != 0 {
 				decoEls = append(decoEls, renderDecorations(x, y, w, ch, ulStyle, ulFill, fgFill, cell.Flags, opacityAttr)...)
 			}
@@ -313,11 +335,7 @@ func buildSVG(cells map[vtwasm.Coord]vtwasm.Cell, cfg svgConfig) string {
 			}
 
 			if r, size := utf8.DecodeRuneInString(cell.String); size == len(cell.String) {
-				if el, ok := renderBlockElement(r, x, y, w, ch, fgFill, opacityAttr); ok {
-					glyphEls = append(glyphEls, el)
-					continue
-				}
-				if els, ok := renderBoxDrawing(r, x, y, w, ch, fgFill, opacityAttr); ok {
+				if els, ok := renderGlyph(r, x, y, w, ch, fgFill, opacityAttr); ok {
 					glyphEls = append(glyphEls, els...)
 					continue
 				}
@@ -327,23 +345,7 @@ func buildSVG(cells map[vtwasm.Coord]vtwasm.Cell, cfg svgConfig) string {
 			if text == "" {
 				continue
 			}
-
-			var b strings.Builder
-			fmt.Fprintf(&b, `<text x="%s" y="%s" fill="%s"`,
-				fmtNum(x+w/2), fmtNum(y+ch/2+cfg.fontSize*0.35), fgFill)
-			if cell.Flags&flagBold != 0 {
-				b.WriteString(` font-weight="bold"`)
-			}
-			if cell.Flags&flagItalic != 0 {
-				b.WriteString(` font-style="italic"`)
-			}
-			if faint {
-				b.WriteString(` fill-opacity="0.5"`)
-			}
-			b.WriteByte('>')
-			b.WriteString(escapeXML(text))
-			b.WriteString(`</text>`)
-			textEls = append(textEls, b.String())
+			textEls = append(textEls, renderTextElement(text, x, y, w, ch, fgFill, cell.Flags, cfg.fontSize))
 		}
 	}
 

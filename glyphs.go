@@ -2,6 +2,91 @@ package main
 
 import "fmt"
 
+// Quadrant bit flags for 2x2 block elements.
+const (
+	qTL uint8 = 1 << iota
+	qTR
+	qBL
+	qBR
+)
+
+// quadrantMasks maps U+2596..U+259F to 4-bit truth tables over {qTL, qTR, qBL, qBR}.
+var quadrantMasks = [10]uint8{
+	qBL,             // U+2596 ▖
+	qBR,             // U+2597 ▗
+	qTL,             // U+2598 ▘
+	qTL | qBL | qBR, // U+2599 ▙
+	qTL | qBR,       // U+259A ▚
+	qTL | qTR | qBL, // U+259B ▛
+	qTL | qTR | qBR, // U+259C ▜
+	qTR,             // U+259D ▝
+	qTR | qBL,       // U+259E ▞
+	qTR | qBL | qBR, // U+259F ▟
+}
+
+// renderGlyph dispatches custom vector glyphs (block elements and box drawing).
+func renderGlyph(cp rune, x, y, cw, ch float64, fill, opacityAttr string) ([]string, bool) {
+	if el, ok := renderBlockElement(cp, x, y, cw, ch, fill, opacityAttr); ok {
+		return []string{el}, true
+	}
+	return renderBoxDrawing(cp, x, y, cw, ch, fill, opacityAttr)
+}
+
+// renderQuadrants renders any 4-bit 2x2 quadrant mask as a single filled shape
+// (or two concatenated rects for disjoint diagonals) with no internal seams.
+func renderQuadrants(mask uint8, x, y, cw, ch float64, fill, opacityAttr string) string {
+	mask &= 0xf
+	if mask == 0 {
+		return ""
+	}
+
+	x1, y1 := x+cw, y+ch
+	xM, yM := x+4*cw/8, y+4*ch/8
+	rect := func(rx0, ry0, rx1, ry1 float64) string {
+		return svgRect(rx0, ry0, rx1-rx0, ry1-ry0, fill, opacityAttr)
+	}
+	xSpan := func(row uint8) (float64, float64) {
+		switch row {
+		case 1:
+			return x, xM
+		case 2:
+			return xM, x1
+		default:
+			return x, x1
+		}
+	}
+
+	top, bot := mask&3, (mask>>2)&3
+	if bot == 0 {
+		t0, t1 := xSpan(top)
+		return rect(t0, y, t1, yM)
+	}
+	if top == 0 {
+		b0, b1 := xSpan(bot)
+		return rect(b0, yM, b1, y1)
+	}
+
+	t0, t1 := xSpan(top)
+	if top == bot {
+		return rect(t0, y, t1, y1)
+	}
+
+	b0, b1 := xSpan(bot)
+	if t0 == b0 {
+		d := fmt.Sprintf("M%s,%sH%sV%sH%sV%sH%sZ",
+			fmtNum(t0), fmtNum(y), fmtNum(t1), fmtNum(yM), fmtNum(b1), fmtNum(y1), fmtNum(b0))
+		return svgPath(d, fill, opacityAttr)
+	}
+	if t1 == b1 {
+		d := fmt.Sprintf("M%s,%sH%sV%sH%sV%sH%sZ",
+			fmtNum(t0), fmtNum(y), fmtNum(t1), fmtNum(y1), fmtNum(b0), fmtNum(yM), fmtNum(t0))
+		return svgPath(d, fill, opacityAttr)
+	}
+
+	// Disjoint diagonal quadrants (▚, ▞): keep top and bottom rects on one line.
+	return rect(t0, y, t1, yM) + rect(b0, yM, b1, y1)
+}
+
 // renderBlockElement renders Unicode Block Elements (U+2580..U+259F) as
 // filled SVG shapes with exact outer cell boundaries and floating-point eighths.
 func renderBlockElement(cp rune, x, y, cw, ch float64, fill, opacityAttr string) (string, bool) {
@@ -12,122 +97,181 @@ func renderBlockElement(cp rune, x, y, cw, ch float64, fill, opacityAttr string)
 	vx := func(eighths int) float64 { return x + float64(eighths)*cw/8 }
 	vy := func(eighths int) float64 { return y + float64(eighths)*ch/8 }
 	x1, y1 := x+cw, y+ch
-	xM, yM := vx(4), vy(4)
-
 	rect := func(rx0, ry0, rx1, ry1 float64, extra string) string {
 		return svgRect(rx0, ry0, rx1-rx0, ry1-ry0, fill, opacityAttr+extra)
 	}
-	path := func(d string) string {
-		return svgPath(d, fill, opacityAttr)
-	}
 
-	// Lower n/8 blocks: U+2581 (1/8) .. U+2588 (8/8).
-	if cp >= 0x2581 && cp <= 0x2588 {
-		n := int(cp - 0x2580)
-		return rect(x, vy(8-n), x1, y1, ""), true
-	}
-	// Left n/8 blocks: U+2589 (7/8) .. U+258F (1/8).
-	if cp >= 0x2589 && cp <= 0x258f {
-		n := int(0x2590 - cp)
-		return rect(x, y, vx(n), y1, ""), true
-	}
-
-	switch cp {
-	case 0x2580: // ▀ Upper half block
-		return rect(x, y, x1, yM, ""), true
-	case 0x2590: // ▐ Right half block
-		return rect(xM, y, x1, y1, ""), true
-	case 0x2591: // ░ Light shade (25%)
-		return rect(x, y, x1, y1, ` fill-opacity="0.25"`), true
-	case 0x2592: // ▒ Medium shade (50%)
-		return rect(x, y, x1, y1, ` fill-opacity="0.5"`), true
-	case 0x2593: // ▓ Dark shade (75%)
-		return rect(x, y, x1, y1, ` fill-opacity="0.75"`), true
-	case 0x2594: // ▔ Upper one eighth block
+	switch {
+	case cp == 0x2580: // ▀ Upper half block
+		return renderQuadrants(qTL|qTR, x, y, cw, ch, fill, opacityAttr), true
+	case cp >= 0x2581 && cp <= 0x2588: // Lower n/8 blocks (1/8..8/8)
+		return rect(x, vy(int(0x2588-cp)), x1, y1, ""), true
+	case cp >= 0x2589 && cp <= 0x258f: // Left n/8 blocks (7/8..1/8)
+		return rect(x, y, vx(int(0x2590-cp)), y1, ""), true
+	case cp == 0x2590: // ▐ Right half block
+		return renderQuadrants(qTR|qBR, x, y, cw, ch, fill, opacityAttr), true
+	case cp >= 0x2591 && cp <= 0x2593: // ░▒▓ Shades (25%, 50%, 75%)
+		extra := fmt.Sprintf(` fill-opacity="%s"`, fmtNum(0.25*float64(cp-0x2590)))
+		return rect(x, y, x1, y1, extra), true
+	case cp == 0x2594: // ▔ Upper one eighth block
 		return rect(x, y, x1, vy(1), ""), true
-	case 0x2595: // ▕ Right one eighth block
+	case cp == 0x2595: // ▕ Right one eighth block
 		return rect(vx(7), y, x1, y1, ""), true
-
-	// Single quadrants.
-	case 0x2596: // ▖ Lower left
-		return rect(x, yM, xM, y1, ""), true
-	case 0x2597: // ▗ Lower right
-		return rect(xM, yM, x1, y1, ""), true
-	case 0x2598: // ▘ Upper left
-		return rect(x, y, xM, yM, ""), true
-	case 0x259d: // ▝ Upper right
-		return rect(xM, y, x1, yM, ""), true
-
-	// Diagonal quadrants (disjoint corner rects).
-	case 0x259a: // ▚ Upper left + lower right
-		return rect(x, y, xM, yM, "") + rect(xM, yM, x1, y1, ""), true
-	case 0x259e: // ▞ Upper right + lower left
-		return rect(xM, y, x1, yM, "") + rect(x, yM, xM, y1, ""), true
-
-	// Three-quadrant L-shapes as a single closed contour (no internal seam).
-	case 0x2599: // ▙ TL + BL + BR
-		return path(fmt.Sprintf("M%s,%sH%sV%sH%sV%sH%sZ",
-			fmtNum(x), fmtNum(y), fmtNum(xM), fmtNum(yM), fmtNum(x1), fmtNum(y1), fmtNum(x))), true
-	case 0x259b: // ▛ TL + TR + BL
-		return path(fmt.Sprintf("M%s,%sH%sV%sH%sV%sH%sZ",
-			fmtNum(x), fmtNum(y), fmtNum(x1), fmtNum(yM), fmtNum(xM), fmtNum(y1), fmtNum(x))), true
-	case 0x259c: // ▜ TL + TR + BR
-		return path(fmt.Sprintf("M%s,%sH%sV%sH%sV%sH%sZ",
-			fmtNum(x), fmtNum(y), fmtNum(x1), fmtNum(y1), fmtNum(xM), fmtNum(yM), fmtNum(x))), true
-	case 0x259f: // ▟ TR + BL + BR
-		return path(fmt.Sprintf("M%s,%sH%sV%sH%sV%sH%sZ",
-			fmtNum(xM), fmtNum(y), fmtNum(x1), fmtNum(y1), fmtNum(x), fmtNum(yM), fmtNum(xM))), true
+	default: // U+2596..U+259F quadrants
+		return renderQuadrants(quadrantMasks[cp-0x2596], x, y, cw, ch, fill, opacityAttr), true
 	}
-
-	return "", false
 }
 
 // armSpec holds [left, right, up, down] weights: 0=none, 1=light, 2=heavy, 3=double.
 type armSpec [4]uint8
 
-var boxMap = map[rune]armSpec{
-	0x2500: {1, 1, 0, 0}, 0x2501: {2, 2, 0, 0}, 0x2502: {0, 0, 1, 1}, 0x2503: {0, 0, 2, 2},
-	0x250c: {0, 1, 0, 1}, 0x250d: {0, 2, 0, 1}, 0x250e: {0, 1, 0, 2}, 0x250f: {0, 2, 0, 2},
-	0x2510: {1, 0, 0, 1}, 0x2511: {2, 0, 0, 1}, 0x2512: {1, 0, 0, 2}, 0x2513: {2, 0, 0, 2},
-	0x2514: {0, 1, 1, 0}, 0x2515: {0, 2, 1, 0}, 0x2516: {0, 1, 2, 0}, 0x2517: {0, 2, 2, 0},
-	0x2518: {1, 0, 1, 0}, 0x2519: {2, 0, 1, 0}, 0x251a: {1, 0, 2, 0}, 0x251b: {2, 0, 2, 0},
-	0x251c: {0, 1, 1, 1}, 0x251d: {0, 2, 1, 1}, 0x251e: {0, 1, 2, 1}, 0x251f: {0, 1, 1, 2},
-	0x2520: {0, 1, 2, 2}, 0x2521: {0, 2, 2, 1}, 0x2522: {0, 2, 1, 2}, 0x2523: {0, 2, 2, 2},
-	0x2524: {1, 0, 1, 1}, 0x2525: {2, 0, 1, 1}, 0x2526: {1, 0, 2, 1}, 0x2527: {1, 0, 1, 2},
-	0x2528: {1, 0, 2, 2}, 0x2529: {2, 0, 2, 1}, 0x252a: {2, 0, 1, 2}, 0x252b: {2, 0, 2, 2},
-	0x252c: {1, 1, 0, 1}, 0x252d: {2, 1, 0, 1}, 0x252e: {1, 2, 0, 1}, 0x252f: {2, 2, 0, 1},
-	0x2530: {1, 1, 0, 2}, 0x2531: {2, 1, 0, 2}, 0x2532: {1, 2, 0, 2}, 0x2533: {2, 2, 0, 2},
-	0x2534: {1, 1, 1, 0}, 0x2535: {2, 1, 1, 0}, 0x2536: {1, 2, 1, 0}, 0x2537: {2, 2, 1, 0},
-	0x2538: {1, 1, 2, 0}, 0x2539: {2, 1, 2, 0}, 0x253a: {1, 2, 2, 0}, 0x253b: {2, 2, 2, 0},
-	0x253c: {1, 1, 1, 1}, 0x253d: {2, 1, 1, 1}, 0x253e: {1, 2, 1, 1}, 0x253f: {2, 2, 1, 1},
-	0x2540: {1, 1, 2, 1}, 0x2541: {1, 1, 1, 2}, 0x2542: {1, 1, 2, 2}, 0x2543: {2, 1, 2, 1},
-	0x2544: {1, 2, 2, 1}, 0x2545: {2, 1, 1, 2}, 0x2546: {1, 2, 1, 2}, 0x2547: {2, 2, 2, 1},
-	0x2548: {2, 2, 1, 2}, 0x2549: {2, 1, 2, 2}, 0x254a: {1, 2, 2, 2}, 0x254b: {2, 2, 2, 2},
-	0x2550: {3, 3, 0, 0}, 0x2551: {0, 0, 3, 3},
-	0x2552: {0, 3, 0, 1}, 0x2553: {0, 1, 0, 3}, 0x2554: {0, 3, 0, 3},
-	0x2555: {3, 0, 0, 1}, 0x2556: {1, 0, 0, 3}, 0x2557: {3, 0, 0, 3},
-	0x2558: {0, 3, 1, 0}, 0x2559: {0, 1, 3, 0}, 0x255a: {0, 3, 3, 0},
-	0x255b: {3, 0, 1, 0}, 0x255c: {1, 0, 3, 0}, 0x255d: {3, 0, 3, 0},
-	0x255e: {0, 3, 1, 1}, 0x255f: {0, 1, 3, 3}, 0x2560: {0, 3, 3, 3},
-	0x2561: {3, 0, 1, 1}, 0x2562: {1, 0, 3, 3}, 0x2563: {3, 0, 3, 3},
-	0x2564: {3, 3, 0, 1}, 0x2565: {1, 1, 0, 3}, 0x2566: {3, 3, 0, 3},
-	0x2567: {3, 3, 1, 0}, 0x2568: {1, 1, 3, 0}, 0x2569: {3, 3, 3, 0},
-	0x256a: {3, 3, 1, 1}, 0x256b: {1, 1, 3, 3}, 0x256c: {3, 3, 3, 3},
-	0x2574: {1, 0, 0, 0}, 0x2575: {0, 0, 1, 0}, 0x2576: {0, 1, 0, 0}, 0x2577: {0, 0, 0, 1},
-	0x2578: {2, 0, 0, 0}, 0x2579: {0, 0, 2, 0}, 0x257a: {0, 2, 0, 0}, 0x257b: {0, 0, 0, 2},
-	0x257c: {1, 2, 0, 0}, 0x257d: {0, 0, 1, 2}, 0x257e: {2, 1, 0, 0}, 0x257f: {0, 0, 2, 1},
+// boxArms indexes U+2500..U+257F by (cp - 0x2500); zero entries are handled separately or unmapped.
+var boxArms = [128]armSpec{
+	0x00: {1, 1, 0, 0}, 0x01: {2, 2, 0, 0}, 0x02: {0, 0, 1, 1}, 0x03: {0, 0, 2, 2},
+	0x0c: {0, 1, 0, 1}, 0x0d: {0, 2, 0, 1}, 0x0e: {0, 1, 0, 2}, 0x0f: {0, 2, 0, 2},
+	0x10: {1, 0, 0, 1}, 0x11: {2, 0, 0, 1}, 0x12: {1, 0, 0, 2}, 0x13: {2, 0, 0, 2},
+	0x14: {0, 1, 1, 0}, 0x15: {0, 2, 1, 0}, 0x16: {0, 1, 2, 0}, 0x17: {0, 2, 2, 0},
+	0x18: {1, 0, 1, 0}, 0x19: {2, 0, 1, 0}, 0x1a: {1, 0, 2, 0}, 0x1b: {2, 0, 2, 0},
+	0x1c: {0, 1, 1, 1}, 0x1d: {0, 2, 1, 1}, 0x1e: {0, 1, 2, 1}, 0x1f: {0, 1, 1, 2},
+	0x20: {0, 1, 2, 2}, 0x21: {0, 2, 2, 1}, 0x22: {0, 2, 1, 2}, 0x23: {0, 2, 2, 2},
+	0x24: {1, 0, 1, 1}, 0x25: {2, 0, 1, 1}, 0x26: {1, 0, 2, 1}, 0x27: {1, 0, 1, 2},
+	0x28: {1, 0, 2, 2}, 0x29: {2, 0, 2, 1}, 0x2a: {2, 0, 1, 2}, 0x2b: {2, 0, 2, 2},
+	0x2c: {1, 1, 0, 1}, 0x2d: {2, 1, 0, 1}, 0x2e: {1, 2, 0, 1}, 0x2f: {2, 2, 0, 1},
+	0x30: {1, 1, 0, 2}, 0x31: {2, 1, 0, 2}, 0x32: {1, 2, 0, 2}, 0x33: {2, 2, 0, 2},
+	0x34: {1, 1, 1, 0}, 0x35: {2, 1, 1, 0}, 0x36: {1, 2, 1, 0}, 0x37: {2, 2, 1, 0},
+	0x38: {1, 1, 2, 0}, 0x39: {2, 1, 2, 0}, 0x3a: {1, 2, 2, 0}, 0x3b: {2, 2, 2, 0},
+	0x3c: {1, 1, 1, 1}, 0x3d: {2, 1, 1, 1}, 0x3e: {1, 2, 1, 1}, 0x3f: {2, 2, 1, 1},
+	0x40: {1, 1, 2, 1}, 0x41: {1, 1, 1, 2}, 0x42: {1, 1, 2, 2}, 0x43: {2, 1, 2, 1},
+	0x44: {1, 2, 2, 1}, 0x45: {2, 1, 1, 2}, 0x46: {1, 2, 1, 2}, 0x47: {2, 2, 2, 1},
+	0x48: {2, 2, 1, 2}, 0x49: {2, 1, 2, 2}, 0x4a: {1, 2, 2, 2}, 0x4b: {2, 2, 2, 2},
+	0x50: {3, 3, 0, 0}, 0x51: {0, 0, 3, 3},
+	0x52: {0, 3, 0, 1}, 0x53: {0, 1, 0, 3}, 0x54: {0, 3, 0, 3},
+	0x55: {3, 0, 0, 1}, 0x56: {1, 0, 0, 3}, 0x57: {3, 0, 0, 3},
+	0x58: {0, 3, 1, 0}, 0x59: {0, 1, 3, 0}, 0x5a: {0, 3, 3, 0},
+	0x5b: {3, 0, 1, 0}, 0x5c: {1, 0, 3, 0}, 0x5d: {3, 0, 3, 0},
+	0x5e: {0, 3, 1, 1}, 0x5f: {0, 1, 3, 3}, 0x60: {0, 3, 3, 3},
+	0x61: {3, 0, 1, 1}, 0x62: {1, 0, 3, 3}, 0x63: {3, 0, 3, 3},
+	0x64: {3, 3, 0, 1}, 0x65: {1, 1, 0, 3}, 0x66: {3, 3, 0, 3},
+	0x67: {3, 3, 1, 0}, 0x68: {1, 1, 3, 0}, 0x69: {3, 3, 3, 0},
+	0x6a: {3, 3, 1, 1}, 0x6b: {1, 1, 3, 3}, 0x6c: {3, 3, 3, 3},
+	0x74: {1, 0, 0, 0}, 0x75: {0, 0, 1, 0}, 0x76: {0, 1, 0, 0}, 0x77: {0, 0, 0, 1},
+	0x78: {2, 0, 0, 0}, 0x79: {0, 0, 2, 0}, 0x7a: {0, 2, 0, 0}, 0x7b: {0, 0, 0, 2},
+	0x7c: {1, 2, 0, 0}, 0x7d: {0, 0, 1, 2}, 0x7e: {2, 1, 0, 0}, 0x7f: {0, 0, 2, 1},
 }
 
-type dashSpec struct {
-	vertical bool
-	heavy    bool
-	count    int
+// axisGeom stores 1D cell coordinates for light, heavy, and double box-drawing strokes.
+type axisGeom struct {
+	start, end, span float64
+	c0, c1           float64 // light center band (t1)
+	h0, h1           float64 // heavy center band (2*t1)
+	d0, d1           float64 // double-line outer bounds (c0-t1, c1+t1)
 }
 
-var boxDashMap = map[rune]dashSpec{
-	0x2504: {false, false, 3}, 0x2505: {false, true, 3}, 0x2506: {true, false, 3}, 0x2507: {true, true, 3},
-	0x2508: {false, false, 4}, 0x2509: {false, true, 4}, 0x250a: {true, false, 4}, 0x250b: {true, true, 4},
-	0x254c: {false, false, 2}, 0x254d: {false, true, 2}, 0x254e: {true, false, 2}, 0x254f: {true, true, 2},
+func newAxisGeom(start, span, t1 float64) axisGeom {
+	t2 := 2 * t1
+	c0 := start + (span-t1)/2
+	c1 := start + (span+t1)/2
+	return axisGeom{
+		start: start,
+		end:   start + span,
+		span:  span,
+		c0:    c0,
+		c1:    c1,
+		h0:    start + (span-t2)/2,
+		h1:    start + (span+t2)/2,
+		d0:    c0 - t1,
+		d1:    c1 + t1,
+	}
+}
+
+func (g axisGeom) band(weight uint8) (float64, float64) {
+	if weight == 2 {
+		return g.h0, g.h1
+	}
+	return g.c0, g.c1
+}
+
+// junction returns the perpendicular coordinates where an arm along the other axis terminates:
+// the inner edge of the near double rail, outer edge of the far double rail, and far light/heavy edges.
+func (g axisGeom) junction(isPos bool, t1 float64) (nearRail, farRail, farLight, farHeavy float64) {
+	if isPos {
+		return g.d1 - t1, g.d0, g.c0, g.h0
+	}
+	return g.d0 + t1, g.d1, g.c1, g.h1
+}
+
+func (g axisGeom) seg(isPos bool, inner float64) (float64, float64) {
+	if isPos {
+		return inner, g.end
+	}
+	return g.start, inner
+}
+
+func (g axisGeom) corner(posDir bool) (edge, outer, inner, sign float64) {
+	if posDir {
+		return g.end, g.c0, g.c1, 1
+	}
+	return g.start, g.c1, g.c0, -1
+}
+
+// renderRoundedCorner builds U+256D..U+2570 using dihedral symmetry over one contour template.
+func renderRoundedCorner(idx int, ax, ay axisGeom, t1 float64, fill, opacityAttr string) string {
+	maxR := min(ax.c0-ax.start, ax.end-ax.c1, ay.c0-ay.start, ay.end-ay.c1)
+	ri := max(1.0, min(min(ax.span, ay.span)/3, maxR))
+	ro := ri + t1
+
+	posY := idx < 2              // ╭, ╮ open downward (+Y); ╯, ╰ open upward (-Y)
+	posX := idx == 0 || idx == 3 // ╭, ╰ open rightward (+X); ╮, ╯ open leftward (-X)
+	xEdge, ox, ix, sx := ax.corner(posX)
+	yEdge, oy, iy, sy := ay.corner(posY)
+
+	var (
+		stepA, stepB      string
+		aEdge, oa, ia, sa float64
+		bEdge, ob, ib, sb float64
+		xy                func(a, b float64) string
+	)
+	if posX == posY {
+		// ╭ and ╯ start vertically from top/bottom edge toward horizontal edge.
+		stepA, stepB = "V", "H"
+		aEdge, oa, ia, sa = yEdge, oy, iy, sy
+		bEdge, ob, ib, sb = xEdge, ox, ix, sx
+		xy = func(a, b float64) string { return fmtNum(b) + "," + fmtNum(a) }
+	} else {
+		// ╮ and ╰ start horizontally from left/right edge toward vertical edge.
+		stepA, stepB = "H", "V"
+		aEdge, oa, ia, sa = xEdge, ox, ix, sx
+		bEdge, ob, ib, sb = yEdge, oy, iy, sy
+		xy = func(a, b float64) string { return fmtNum(a) + "," + fmtNum(b) }
+	}
+
+	d := fmt.Sprintf("M%s%s%sQ%s,%s%s%s%s%s%s%sQ%s,%s%s%sZ",
+		xy(aEdge, ob),
+		stepA, fmtNum(oa+sa*ro),
+		xy(oa, ob), xy(oa, ob+sb*ro),
+		stepB, fmtNum(bEdge),
+		stepA, fmtNum(ia),
+		stepB, fmtNum(ib+sb*ri),
+		xy(ia, ib), xy(ia+sa*ri, ib),
+		stepA, fmtNum(aEdge),
+	)
+	return svgPath(d, fill, opacityAttr)
+}
+
+// dashParams decodes dashed box-drawing codepoints into (count, heavy, vertical).
+func dashParams(cp rune) (count int, heavy, vertical bool, ok bool) {
+	var off rune
+	switch {
+	case cp >= 0x2504 && cp <= 0x2507:
+		count, off = 3, cp-0x2504
+	case cp >= 0x2508 && cp <= 0x250b:
+		count, off = 4, cp-0x2508
+	case cp >= 0x254c && cp <= 0x254f:
+		count, off = 2, cp-0x254c
+	default:
+		return 0, false, false, false
+	}
+	return count, off&1 != 0, off&2 != 0, true
 }
 
 // renderBoxDrawing renders Unicode Box Drawing characters (U+2500..U+257F) as
@@ -138,208 +282,135 @@ func renderBoxDrawing(cp rune, x, y, cw, ch float64, fill, opacityAttr string) (
 	}
 
 	t1 := max(1.0, min(cw, ch)/8)
-	t2 := 2 * t1
-	dg := t1 // gap between double-line rails
+	ax := newAxisGeom(x, cw, t1)
+	ay := newAxisGeom(y, ch, t1)
 
-	x1, y1 := x+cw, y+ch
-	cx0, cx1 := x+(cw-t1)/2, x+(cw+t1)/2
-	cy0, cy1 := y+(ch-t1)/2, y+(ch+t1)/2
-	hx0, hx1 := x+(cw-t2)/2, x+(cw+t2)/2
-	hy0, hy1 := y+(ch-t2)/2, y+(ch+t2)/2
-
-	dxL, dxR := cx0-dg, cx1+dg
-	dyT, dyB := cy0-dg, cy1+dg
-
-	rect := func(rx0, ry0, rx1, ry1 float64) string {
-		return svgRect(rx0, ry0, rx1-rx0, ry1-ry0, fill, opacityAttr)
+	axisRect := func(vertical bool, a0, b0, a1, b1 float64) string {
+		if vertical {
+			return svgRect(b0, a0, b1-b0, a1-a0, fill, opacityAttr)
+		}
+		return svgRect(a0, b0, a1-a0, b1-b0, fill, opacityAttr)
 	}
 
-	// Dashed horizontal / vertical lines.
-	if ds, ok := boxDashMap[cp]; ok {
-		var els []string
-		length := cw
-		if ds.vertical {
-			length = ch
+	// Dashed horizontal / vertical lines (U+2504..U+250B, U+254C..U+254F).
+	if count, heavy, vertical, ok := dashParams(cp); ok {
+		along, cross := ax, ay
+		if vertical {
+			along, cross = ay, ax
 		}
-		for i := range ds.count {
-			a := float64(i) * length / float64(ds.count)
-			b := (float64(i) + 0.6) * length / float64(ds.count)
-			end := min(length, max(a+1, b))
-			if ds.vertical {
-				vx0, vx1 := cx0, cx1
-				if ds.heavy {
-					vx0, vx1 = hx0, hx1
-				}
-				els = append(els, rect(vx0, y+a, vx1, y+end))
-			} else {
-				hyA, hyB := cy0, cy1
-				if ds.heavy {
-					hyA, hyB = hy0, hy1
-				}
-				els = append(els, rect(x+a, hyA, x+end, hyB))
-			}
+		w := uint8(1)
+		if heavy {
+			w = 2
+		}
+		b0, b1 := cross.band(w)
+		els := make([]string, 0, count)
+		for i := range count {
+			a := float64(i) * along.span / float64(count)
+			b := (float64(i) + 0.6) * along.span / float64(count)
+			end := min(along.span, max(a+1, b))
+			els = append(els, axisRect(vertical, along.start+a, b0, along.start+end, b1))
 		}
 		return els, true
 	}
 
-	// Rounded corners (U+256D..U+2570) as pure filled contours matching [cx0,cx1]/[cy0,cy1].
+	// Rounded corners (U+256D..U+2570) as pure filled contours matching center bands.
 	if cp >= 0x256d && cp <= 0x2570 {
-		maxR := min(cx0-x, x1-cx1, cy0-y, y1-cy1)
-		ri := max(1.0, min(min(cw, ch)/3, maxR))
-		ro := ri + t1
-		var d string
-		switch cp {
-		case 0x256d: // ╭ right + down
-			d = fmt.Sprintf("M%s,%sV%sQ%s,%s,%s,%sH%sV%sH%sQ%s,%s,%s,%sV%sZ",
-				fmtNum(cx0), fmtNum(y1), fmtNum(cy0+ro),
-				fmtNum(cx0), fmtNum(cy0), fmtNum(cx0+ro), fmtNum(cy0),
-				fmtNum(x1), fmtNum(cy1), fmtNum(cx1+ri),
-				fmtNum(cx1), fmtNum(cy1), fmtNum(cx1), fmtNum(cy1+ri),
-				fmtNum(y1))
-		case 0x256e: // ╮ left + down
-			d = fmt.Sprintf("M%s,%sH%sQ%s,%s,%s,%sV%sH%sV%sQ%s,%s,%s,%sH%sZ",
-				fmtNum(x), fmtNum(cy0), fmtNum(cx1-ro),
-				fmtNum(cx1), fmtNum(cy0), fmtNum(cx1), fmtNum(cy0+ro),
-				fmtNum(y1), fmtNum(cx0), fmtNum(cy1+ri),
-				fmtNum(cx0), fmtNum(cy1), fmtNum(cx0-ri), fmtNum(cy1),
-				fmtNum(x))
-		case 0x256f: // ╯ left + up
-			d = fmt.Sprintf("M%s,%sV%sQ%s,%s,%s,%sH%sV%sH%sQ%s,%s,%s,%sV%sZ",
-				fmtNum(cx1), fmtNum(y), fmtNum(cy1-ro),
-				fmtNum(cx1), fmtNum(cy1), fmtNum(cx1-ro), fmtNum(cy1),
-				fmtNum(x), fmtNum(cy0), fmtNum(cx0-ri),
-				fmtNum(cx0), fmtNum(cy0), fmtNum(cx0), fmtNum(cy0-ri),
-				fmtNum(y))
-		case 0x2570: // ╰ right + up
-			d = fmt.Sprintf("M%s,%sH%sQ%s,%s,%s,%sV%sH%sV%sQ%s,%s,%s,%sH%sZ",
-				fmtNum(x1), fmtNum(cy1), fmtNum(cx0+ro),
-				fmtNum(cx0), fmtNum(cy1), fmtNum(cx0), fmtNum(cy1-ro),
-				fmtNum(y), fmtNum(cx1), fmtNum(cy0-ri),
-				fmtNum(cx1), fmtNum(cy0), fmtNum(cx1+ri), fmtNum(cy0),
-				fmtNum(x1))
-		}
-		return []string{svgPath(d, fill, opacityAttr)}, true
+		return []string{renderRoundedCorner(int(cp-0x256d), ax, ay, t1, fill, opacityAttr)}, true
 	}
 
 	// Diagonals (U+2571..U+2573) as pure filled polygons clipped to the cell box.
 	if cp >= 0x2571 && cp <= 0x2573 {
+		mask := cp - 0x2570
 		var els []string
-		if cp == 0x2571 || cp == 0x2573 {
+		if mask&1 != 0 { // ╱
 			d := fmt.Sprintf("M%s,%sL%s,%sH%sV%sL%s,%sH%sZ",
-				fmtNum(x), fmtNum(y1-t1), fmtNum(x1-t1), fmtNum(y),
-				fmtNum(x1), fmtNum(y+t1), fmtNum(x+t1), fmtNum(y1), fmtNum(x))
+				fmtNum(ax.start), fmtNum(ay.end-t1), fmtNum(ax.end-t1), fmtNum(ay.start),
+				fmtNum(ax.end), fmtNum(ay.start+t1), fmtNum(ax.start+t1), fmtNum(ay.end), fmtNum(ax.start))
 			els = append(els, svgPath(d, fill, opacityAttr))
 		}
-		if cp == 0x2572 || cp == 0x2573 {
+		if mask&2 != 0 { // ╲
 			d := fmt.Sprintf("M%s,%sH%sL%s,%sV%sH%sL%s,%sZ",
-				fmtNum(x), fmtNum(y), fmtNum(x+t1), fmtNum(x1), fmtNum(y1-t1),
-				fmtNum(y1), fmtNum(x1-t1), fmtNum(x), fmtNum(y+t1))
+				fmtNum(ax.start), fmtNum(ay.start), fmtNum(ax.start+t1), fmtNum(ax.end), fmtNum(ay.end-t1),
+				fmtNum(ay.end), fmtNum(ax.end-t1), fmtNum(ax.start), fmtNum(ay.start+t1))
 			els = append(els, svgPath(d, fill, opacityAttr))
 		}
 		return els, true
 	}
 
-	spec, ok := boxMap[cp]
-	if !ok {
+	spec := boxArms[cp-0x2500]
+	if spec == (armSpec{}) {
 		return nil, false
 	}
 
-	l, r, u, d := spec[0], spec[1], spec[2], spec[3]
 	var els []string
-
-	emitAxis := func(neg, pos, pNeg, pPos uint8, start, end, c0, c1, h0, h1, d0, d1, pd0, pd1, pc0, pc1, ph0, ph1 float64, makeRect func(a0, b0, a1, b1 float64) string) {
-		band := func(w uint8) (float64, float64) {
-			if w == 2 {
-				return h0, h1
-			}
-			return c0, c1
-		}
+	emitAxis := func(arms, perp [2]uint8, along, cross axisGeom, vertical bool) {
+		neg, pos := arms[0], arms[1]
+		pNeg, pPos := perp[0], perp[1]
 
 		// Double-line rails along this axis.
 		if neg == 3 || pos == 3 {
-			emitRail := func(r0, r1 float64, negSide bool) {
-				nearArm, farArm := pNeg, pPos
-				if !negSide {
-					nearArm, farArm = pPos, pNeg
-				}
+			emitRail := func(r0, r1 float64, nearArm, farArm uint8) {
 				switch {
 				case neg == 3 && pos == 3:
 					if nearArm == 3 {
-						els = append(els, makeRect(start, r0, pd0+t1, r1))
-						els = append(els, makeRect(pd1-t1, r0, end, r1))
+						els = append(els, axisRect(vertical, along.start, r0, along.d0+t1, r1))
+						els = append(els, axisRect(vertical, along.d1-t1, r0, along.end, r1))
 					} else {
-						els = append(els, makeRect(start, r0, end, r1))
+						els = append(els, axisRect(vertical, along.start, r0, along.end, r1))
 					}
-				case neg == 3:
-					stop := pc1
+				default:
+					armIsPos := pos == 3
+					nearRail, farRail, farLight, _ := along.junction(armIsPos, t1)
+					inner := farLight
 					if nearArm == 3 {
-						stop = pd0 + t1
+						inner = nearRail
 					} else if farArm == 3 {
-						stop = pd1
+						inner = farRail
 					}
-					els = append(els, makeRect(start, r0, stop, r1))
-				case pos == 3:
-					s := pc0
-					if nearArm == 3 {
-						s = pd1 - t1
-					} else if farArm == 3 {
-						s = pd0
-					}
-					els = append(els, makeRect(s, r0, end, r1))
+					a0, a1 := along.seg(armIsPos, inner)
+					els = append(els, axisRect(vertical, a0, r0, a1, r1))
 				}
 			}
 
-			emitRail(d0, d0+t1, true)
-			emitRail(d1-t1, d1, false)
+			emitRail(cross.d0, cross.d0+t1, pNeg, pPos)
+			emitRail(cross.d1-t1, cross.d1, pPos, pNeg)
 			return
 		}
 
 		// Single/heavy straight-through line merged into one rect.
 		if neg > 0 && neg == pos {
-			b0, b1 := band(neg)
-			els = append(els, makeRect(start, b0, end, b1))
+			b0, b1 := cross.band(neg)
+			els = append(els, axisRect(vertical, along.start, b0, along.end, b1))
 			return
 		}
 
-		// Outer extent of perpendicular junction for terminating single/heavy arms.
-		pOutMin, pOutMax := pc0, pc1
-		if pNeg == 3 || pPos == 3 {
-			pOutMin, pOutMax = pd0, pd1
-		} else if pNeg == 2 || pPos == 2 {
-			pOutMin, pOutMax = ph0, ph1
-		}
-
-		if neg > 0 {
-			b0, b1 := band(neg)
-			stop := pc1
-			if pos == 0 && (pNeg > 0 || pPos > 0) {
+		for _, armIsPos := range [2]bool{false, true} {
+			w, opp := neg, pos
+			if armIsPos {
+				w, opp = pos, neg
+			}
+			if w == 0 {
+				continue
+			}
+			b0, b1 := cross.band(w)
+			nearRail, _, farLight, farHeavy := along.junction(armIsPos, t1)
+			inner := farLight
+			if opp == 0 && (pNeg > 0 || pPos > 0) {
 				if pNeg == 3 || pPos == 3 {
-					stop = pOutMin + t1
-				} else {
-					stop = pOutMax
+					inner = nearRail
+				} else if pNeg == 2 || pPos == 2 {
+					inner = farHeavy
 				}
 			}
-			els = append(els, makeRect(start, b0, stop, b1))
-		}
-		if pos > 0 {
-			b0, b1 := band(pos)
-			s := pc0
-			if neg == 0 && (pNeg > 0 || pPos > 0) {
-				if pNeg == 3 || pPos == 3 {
-					s = pOutMax - t1
-				} else {
-					s = pOutMin
-				}
-			}
-			els = append(els, makeRect(s, b0, end, b1))
+			a0, a1 := along.seg(armIsPos, inner)
+			els = append(els, axisRect(vertical, a0, b0, a1, b1))
 		}
 	}
 
-	// Horizontal axis (L/R), perpendicular is vertical (U/D).
-	emitAxis(l, r, u, d, x, x1, cy0, cy1, hy0, hy1, dyT, dyB, dxL, dxR, cx0, cx1, hx0, hx1, rect)
-	// Vertical axis (U/D), perpendicular is horizontal (L/R).
-	emitAxis(u, d, l, r, y, y1, cx0, cx1, hx0, hx1, dxL, dxR, dyT, dyB, cy0, cy1, hy0, hy1,
-		func(a0, b0, a1, b1 float64) string { return rect(b0, a0, b1, a1) })
+	h := [2]uint8{spec[0], spec[1]}
+	v := [2]uint8{spec[2], spec[3]}
+	emitAxis(h, v, ax, ay, false)
+	emitAxis(v, h, ay, ax, true)
 
 	return els, true
 }
